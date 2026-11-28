@@ -29,11 +29,9 @@ bash run.sh rerank pointwise --dataset-name mmdocir --topk 10
 
 ## 本地 Listwise 重排
 
-在 Linux 服务器上准备完整的 `Qwen/Qwen3.8-27B-FP8` 权重，放在 `model/Qwen3.8-27B-FP8/`。若权重放在项目根目录的 `Qwen3.8-27B-FP8/`，脚本也会识别。用独立的 Python 环境安装 vLLM，避免和编码、逐点重排环境的 PyTorch 版本冲突。下面以支持 CUDA 13.0 的 NVIDIA 驱动为例。[官方 FP8 权重](https://huggingface.co/Qwen/Qwen3.8-27B-FP8) · [vLLM GPU 安装文档](https://docs.vllm.ai/en/v0.34.0/getting_started/installation/gpu/) · [Qwen3.8-27B 部署文档](https://recipes.vllm.ai/Qwen/Qwen3.8-27B)
+在 Linux 服务器上准备完整的 `Qwen/Qwen3.8-27B-FP8` 权重，放在 `model/Qwen3.8-27B-FP8/`。若权重放在项目根目录的 `Qwen3.8-27B-FP8/`，脚本也会识别。下面以支持 CUDA 13.0 的 NVIDIA 驱动为例。[官方 FP8 权重](https://huggingface.co/Qwen/Qwen3.8-27B-FP8) · [vLLM GPU 安装文档](https://docs.vllm.ai/en/v0.34.0/getting_started/installation/gpu/) · [Qwen3.8-27B 部署文档](https://recipes.vllm.ai/Qwen/Qwen3.8-27B)
 
 ```bash
-python3.12 -m venv .venv-listwise
-source .venv-listwise/bin/activate
 python -m pip install -r requirements-server.txt \
   --extra-index-url https://download.pytorch.org/whl/cu130
 vllm download-kernels
@@ -42,7 +40,7 @@ CUDA_VISIBLE_DEVICES=0 bash run.sh serve
 
 服务脚本按单张 RTX PRO 6000 96 GB 配置。vLLM 从检查点识别 FP8 量化，计算 dtype 为 BF16。上下文上限为 131,072 token，默认 2 条并发，每条最多 10 张图，显存利用率为 0.90。可用 `QWEN38_MODEL_DIR` 和 `QWEN38_PORT` 指定路径和端口。
 
-服务就绪后，在同一台服务器的另一个终端激活原项目环境，用已有检索产物运行重排。以下命令先跑 3 条，确认正常后可省略 `--limit`。
+服务就绪后，在同一台服务器的另一个终端用已有检索产物运行重排。以下命令先跑 3 条，确认正常后可省略 `--limit`。
 
 ```bash
 bash run.sh listwise --dataset-name mmdocir --topk 10 --limit 3 \
