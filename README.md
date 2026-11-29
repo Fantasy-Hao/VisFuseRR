@@ -64,6 +64,8 @@ Listwise 将成功和回退结果增量写入重排输出目录下的 `checkpoin
 | 检索 | `retriever/<数据集>/<编码器>/retrieval/topk_candidates.jsonl` | 同级相对目录下的 `metrics_retrieval.json`，开启网格搜索时另有 `gridsearch.json` |
 | 重排 | `reranker/<数据集>/<编码器>/rerank/<方式>/<模型>/rerank_scores.jsonl` | 同级相对目录下的 `metrics_rerank.json`，Listwise 另有 `metrics_localization.json` |
 
+使用默认目录时，MMDocIR 的 Qwen Listwise 推理产物在 `output/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`，评估产物在 `results/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`。使用默认检索候选全量运行或续跑时，在项目根目录执行 `bash run.sh listwise --dataset-name mmdocir --topk 10`。
+
 `--output output/<实验名>` 对应 `results/<实验名>`。其他输出路径以其目录名在 `results/` 下建立子目录。重复运行同一配置会覆盖对应文件，做对照时可给每组指定独立的 `--output`。
 
 `Hit@K` 表示至少命中一个证据页，`Recall@K` 表示命中的证据页比例，`RecallAll@K` 表示命中全部证据页。`IoU@0.5` 在召回且带有效框的标注页上计算，`end_to_end_IoU@0.5` 将未召回的标注页计为失败。DocScope 另报 `fact_coverage@0.5`，每条事实命中至少一个可接受的区域即记为覆盖。

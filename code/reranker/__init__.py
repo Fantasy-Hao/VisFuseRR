@@ -58,10 +58,11 @@ def rerank(args, open_ranker, *, method, model_name, workers=1):
     path = args.candidates or retrieval_dir(args) / "retrieval" / "topk_candidates.jsonl"
     if not path.is_file():
         raise FileNotFoundError(f"Missing retrieval candidates at {path}. Run bash run.sh retrieve first.")
-    output_dir = args.output / "reranker" / experiment_folder(args) / "rerank" / method / quote(model_name, safe="")
+    is_listwise = method == "listwise"
+    model_dir = quote(model_name, safe="/" if is_listwise else "")
+    output_dir = args.output / "reranker" / experiment_folder(args) / "rerank" / method / model_dir
     metrics_dir = results_dir(args, output_dir)
     dataset = dataset_from_args(args)
-    is_listwise = method == "listwise"
     queries, texts = dataset.load(args.limit, include_ocr=is_listwise, include_layouts=is_listwise)
     if not queries:
         raise ValueError("No queries selected for reranking")
