@@ -4,16 +4,54 @@ cd "$(dirname "$0")"
 
 usage() {
   cat <<'HELP'
-Usage: bash run.sh <command> [options]
 
-  encode     Encode queries and pages with Qwen3-VL-Embedding-8B
-  retrieve   Retrieve candidate pages from saved embeddings
-  pointwise  Rerank with Qwen3-VL-Reranker-8B
-  serve      Start the local Qwen3.8-27B-FP8 service
-  listwise   Rerank candidates with the local FP8 service
-  rerank     Dispatch to pointwise or listwise
+# 编码
+bash run.sh encode --dataset-name mmdocir \
+  --embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh encode --dataset-name docscope --split test \
+  --embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh encode --dataset-name longdocurl \
+  --embedding-model-name Qwen3-VL-Embedding-8B
 
-Run a command with --help for its options. The default dataset is mmdocir.
+# 固定权重检索
+bash run.sh retrieve --dataset-name mmdocir \
+  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --alpha 0.60 --topk 50
+bash run.sh retrieve --dataset-name docscope --split test \
+  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --alpha 0.60 --topk 50
+bash run.sh retrieve --dataset-name longdocurl \
+  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --alpha 0.60 --topk 50
+
+# 网格权重搜索
+bash run.sh retrieve --dataset-name mmdocir \
+  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --grid-search --topk 50 \
+  --embeddings output/retriever/mmdocir/Qwen3VLEmb8B/encode/embeddings.npz \
+  --output output/retrieval-grid
+bash run.sh retrieve --dataset-name docscope --split test \
+  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --grid-search --topk 50 \
+  --embeddings output/retriever/docscope/test/Qwen3VLEmb8B/encode/embeddings.npz \
+  --output output/retrieval-grid
+bash run.sh retrieve --dataset-name longdocurl \
+  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --grid-search --topk 50 \
+  --embeddings output/retriever/longdocurl/Qwen3VLEmb8B/encode/embeddings.npz \
+  --output output/retrieval-grid
+
+# Pointwise 重排
+bash run.sh pointwise --dataset-name mmdocir --topk 10 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
+bash run.sh pointwise --dataset-name docscope --split test --topk 10 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
+bash run.sh pointwise --dataset-name longdocurl --topk 10 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
+
+# Listwise 重排
+CUDA_VISIBLE_DEVICES=0 bash run.sh serve
+bash run.sh listwise --dataset-name mmdocir --topk 10 \
+  --embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh listwise --dataset-name docscope --split test --topk 10 \
+  --embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh listwise --dataset-name longdocurl --topk 10 \
+  --embedding-model-name Qwen3-VL-Embedding-8B
+
 HELP
 }
 
