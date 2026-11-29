@@ -1,8 +1,7 @@
 import json
-import sqlite3
-from contextlib import closing, contextmanager
+import os
+from contextlib import contextmanager
 from functools import partial
-from threading import Lock
 
 from utils import positive_int
 
@@ -11,37 +10,62 @@ from .model import Qwen38Listwise
 
 
 class Checkpoint:
-    def __init__(self, connection):
-        self.connection = connection
-        self.lock = Lock()
-        self.reused = 0
-        with connection:
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS completed (request_key TEXT PRIMARY KEY, result TEXT NOT NULL)"
-            )
+    def __init__(self, stream, batch_size):
+        self.stream = stream
+        self.batch_size = batch_size
+        self.pending = []
+        self.results = {}
+        self.saved = set()
+
+        stream.seek(0)
+        for number, line in enumerate(iter(stream.readline, b""), 1):
+            if not line.endswith(b"\n"):
+                stream.truncate(stream.tell() - len(line))
+                print(f"Discarded an incomplete final record in {stream.name}", flush=True)
+                break
+            try:
+                row = json.loads(line)
+                key, qid = row["request_key"], row["qid"]
+                if not isinstance(key, str) or type(qid) is not int or not isinstance(row.get("ranking"), list):
+                    raise ValueError("Expected a request key, query ID and ranking")
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"Invalid checkpoint record {number} in {stream.name}") from error
+            if "api_error" not in row:
+                del row["request_key"], row["qid"]
+                self.results[key] = row
+                self.saved.add((key, qid))
+        stream.seek(0, os.SEEK_END)
 
     def get(self, key):
-        with self.lock:
-            row = self.connection.execute(
-                "SELECT result FROM completed WHERE request_key = ?", (key,),
-            ).fetchone()
-            if row is not None:
-                self.reused += 1
-                return json.loads(row[0])
-        return None
+        return self.results.get(key)
 
     def save(self, key, result):
-        value = json.dumps(result, ensure_ascii=False, allow_nan=False)
-        with self.lock, self.connection:
-            self.connection.execute(
-                "INSERT OR REPLACE INTO completed (request_key, result) VALUES (?, ?)", (key, value),
-            )
+        qid = result["qid"]
+        if "api_error" not in result and (key, qid) in self.saved:
+            return
+        row = {**result, "request_key": key}
+        self.pending.append((json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
+        if "api_error" not in result:
+            self.results[key] = {field: value for field, value in result.items() if field != "qid"}
+            self.saved.add((key, qid))
+        if len(self.pending) == self.batch_size:
+            self.flush()
+
+    def flush(self):
+        if self.pending:
+            rows, self.pending = self.pending, []
+            self.stream.write(b"".join(rows))
+            self.stream.flush()
+            os.fsync(self.stream.fileno())
 
 
 def main(argv=None):
     cli = rerank_parser("Rerank candidates with locally served Qwen3.8-27B-FP8")
     cli.add_argument("--base-url", default=Qwen38Listwise.BASE_URL, help="Loopback vLLM endpoint ending in /v1")
-    cli.add_argument("--workers", type=positive_int, default=2, help="Concurrent local requests (default: 2)")
+    cli.add_argument(
+        "--workers", type=positive_int, default=2,
+        help="Concurrent local requests (default: 2). The JSONL write batch is twice this size.",
+    )
     cli.add_argument(
         "--read-timeout", type=positive_int, default=Qwen38Listwise.READ_TIMEOUT,
         help=f"Seconds to wait for response data (default: {Qwen38Listwise.READ_TIMEOUT})",
@@ -72,15 +96,17 @@ def main(argv=None):
             max_image_side=args.max_image_side,
         ) as model:
             output_dir.mkdir(parents=True, exist_ok=True)
-            checkpoint_path = output_dir / "checkpoint.sqlite3"
-            with closing(sqlite3.connect(checkpoint_path, check_same_thread=False)) as connection:
-                checkpoint = Checkpoint(connection)
-                yield partial(model.rank_pages, checkpoint=checkpoint)
-                print(f"Listwise checkpoint reused {checkpoint.reused} completed queries", flush=True)
+            checkpoint_path = output_dir / "checkpoint.jsonl"
+            batch_size = 2 * args.workers
+            with checkpoint_path.open("a+b") as stream:
+                checkpoint = Checkpoint(stream, batch_size)
+                print(f"Loaded {len(checkpoint.saved)} successful listwise checkpoint records", flush=True)
+                print(f"Writing listwise checkpoint to {checkpoint_path} (batch size {batch_size})", flush=True)
+                yield partial(model.rank_pages, checkpoint=checkpoint), checkpoint
 
     try:
         rerank(args, open_ranker, method="listwise", model_name=Qwen38Listwise.NAME, workers=args.workers)
-    except (FileNotFoundError, ValueError, sqlite3.Error) as error:
+    except (FileNotFoundError, ValueError) as error:
         cli.error(str(error))
 
 

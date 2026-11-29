@@ -35,7 +35,7 @@ def main(argv=None):
                 "scores": [{"page_uid": uid, "score": score} for uid, score in pairs],
             }
 
-        yield rank_pages
+        yield rank_pages, None
 
     try:
         rerank(args, open_ranker, method="pointwise", model_name=args.reranker_model_name)

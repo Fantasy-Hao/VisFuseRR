@@ -74,12 +74,32 @@ def rerank(args, open_ranker, *, method, model_name, workers=1):
     inputs = rerank_document_inputs(dataset.images, queries, before)
     results = []
 
-    def collect(rows):
-        for completed, result in enumerate(rows, 1):
-            results.append(result)
-            report_progress(label, completed, count, every=10)
+    def collect(rows, checkpoint):
+        fallbacks = reused = 0
+        try:
+            for completed, result in enumerate(rows, 1):
+                if checkpoint is not None:
+                    key = result.pop("request_key")
+                    reused += result.pop("checkpoint_reused")
+                    fallbacks += "api_error" in result
+                    checkpoint.save(key, result)
+                    if completed == count:
+                        checkpoint.flush()
+                    if completed in (1, count) or completed % 10 == 0:
+                        written = completed - len(checkpoint.pending)
+                        print(
+                            f"{label}: {completed}/{count} (success {completed - fallbacks}, "
+                            f"fallback {fallbacks}, reused {reused}, checkpointed {written})",
+                            flush=True,
+                        )
+                else:
+                    report_progress(label, completed, count, every=10)
+                results.append(result)
+        finally:
+            if checkpoint is not None:
+                checkpoint.flush()
 
-    with open_ranker(output_dir) as rank_pages:
+    with open_ranker(output_dir) as (rank_pages, checkpoint):
         def rank_query(item):
             query, images = item
             qid = query["qid"]
@@ -88,10 +108,10 @@ def rerank(args, open_ranker, *, method, model_name, workers=1):
             return {"qid": qid, **rank_pages(query["query"], ids, images, page_texts)}
 
         if workers == 1:
-            collect(map(rank_query, inputs))
+            collect(map(rank_query, inputs), checkpoint)
         else:
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                collect(parallel_map(executor, rank_query, inputs, workers))
+                collect(parallel_map(executor, rank_query, inputs, workers), checkpoint)
 
     results.sort(key=lambda row: row["qid"])
     metrics = evaluate(queries, before, results)
