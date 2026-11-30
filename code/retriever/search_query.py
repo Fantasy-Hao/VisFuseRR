@@ -1,4 +1,4 @@
-"""Evaluate retrieval with oracle image weights selected separately for each query."""
+"""Compare single-modality retrieval, fixed fusion and per-query weight search."""
 
 import numpy as np
 
@@ -15,10 +15,11 @@ PREFERRED_STEP = round(IMAGE_WEIGHT * ALPHA_STEPS)
 ALPHA_GRID = tuple(sorted(range(ALPHA_STEPS + 1), key=lambda step: (abs(step - PREFERRED_STEP), step)))
 
 EXPERIMENTS = {
-    "A0": ("sigmoid-zscore", None),
-    "A1": ("linear", 0.0),
-    "A2": ("linear", 1.0),
-    "A3": ("linear", None),
+    "text_only": ("linear", 0.0),
+    "image_only": ("linear", 1.0),
+    "raw_fixed": ("linear", IMAGE_WEIGHT),
+    "calibrated_fixed": ("sigmoid-zscore", IMAGE_WEIGHT),
+    "query_search": ("sigmoid-zscore", None),
 }
 
 
@@ -47,7 +48,7 @@ def search(args):
     metrics_dest = results_dir(args, dest)
 
     candidates = {name: {} for name in EXPERIMENTS}
-    label = "Searching per-query image weights with ground truth"
+    label = "Evaluating five retrieval configurations"
     report_progress(label, 0, len(queries), every=100)
     scored = score_queries(dataset, queries, embeddings, "sigmoid-zscore")
     for completed, (query, page_ids, text, image, calibrated_text, calibrated_image) in enumerate(scored, 1):
@@ -69,6 +70,7 @@ def search(args):
         "embedding_model": args.embedding_model_name,
         "topk": args.topk,
         "weight_search": {
+            "experiment": "query_search",
             "objective": f"Recall@{OBJECTIVE_K}",
             "uses_ground_truth": True,
             "alpha_min": 0.0,
@@ -94,7 +96,7 @@ def search(args):
 
 
 def main(argv=None):
-    cli = retrieval_parser("Evaluate A0–A3 with oracle per-query image weights")
+    cli = retrieval_parser("Compare text-only, image-only, fixed fusion and oracle per-query fusion")
     run_cli(cli, search, argv)
 
 

@@ -34,7 +34,7 @@ bash run.sh rerank pointwise --dataset-name mmdocir
 |---|---|---|---|
 | `retrieve` | `retriever.search` | 全部查询使用指定的 `--alpha`，默认 0.60 | `retrieval/` |
 | `retrieve-grid` | `retriever.search_grid` | 在所选查询上按平均 Recall@5 粗搜再细搜，全部查询共享最优权重 | `retrieval_grid/` |
-| `retrieve-query` | `retriever.search_query` | A0 和 A3 分别为每条查询选最优权重，同时评估 A1 和 A2 单路 | `retrieval_query/` |
+| `retrieve-query` | `retriever.search_query` | 对比纯文本、纯图像、两种固定 0.60 融合和逐查询权重搜索 | `retrieval_query/` |
 
 ```bash
 # MMDocIR
@@ -55,9 +55,17 @@ bash run.sh retrieve-query --dataset-name longdocurl --topk 50
 
 `retrieve-grid` 以 0.05 为步长粗搜，再以 0.01 为步长在最优粗搜点的 ±0.05 范围内细搜。`retrieval_grid/` 下的评估产物另含 `gridsearch.json`。
 
-`retrieve-query` 同时评估 A0（`sigmoid-zscore` 融合）、A1（纯页面文本）、A2（纯页面图像）和 A3（原始分数融合）。A0 和 A3 分别对每条查询在 0.00 到 1.00 上以 0.01 为步长搜索图像权重，最大化该查询的 Recall@5。同分时选择最接近 0.60 的权重，距离相同取较小值。A1 和 A2 的权重分别固定为 0 和 1。
+`retrieve-query` 使用同一批查询、向量和候选页完成五组对照。α 表示图像权重。
 
-A0 和 A3 使用证据页标注选择权重，结果代表给定权重网格下的 Recall@5 oracle 上界。默认将各组候选写入 `output/retriever/<数据集>/<编码器>/retrieval_query/<组别>/topk_candidates.jsonl`，汇总指标和逐查询权重写入 `results/retriever/<数据集>/<编码器>/retrieval_query/metrics_ablation.json`。
+| 组别 | 方法 | α |
+|---|---|---:|
+| `text_only` | 纯页面文本 | 0.00 |
+| `image_only` | 纯页面图像 | 1.00 |
+| `raw_fixed` | 原始分数融合 | 0.60 |
+| `calibrated_fixed` | `sigmoid-zscore` 校准分数融合 | 0.60 |
+| `query_search` | `sigmoid-zscore` 校准分数融合 | 逐查询搜索 |
+
+`query_search` 使用证据页标注，对每条查询在 0.00 到 1.00 上以 0.01 为步长最大化 Recall@5。同分时选择最接近 0.60 的权重，距离相同取较小值。该组给出权重网格下的 Recall@5 oracle 上界。默认将各组候选写入 `output/retriever/<数据集>/<编码器>/retrieval_query/<组别>/topk_candidates.jsonl`，汇总指标和逐查询权重写入 `results/retriever/<数据集>/<编码器>/retrieval_query/metrics_ablation.json`。
 
 输入向量可用 `--embeddings` 指定。如果向量归档来自同一版本数据的其他路径，确认查询和页面 ID 对应后加 `--allow-moved-archive`。自定义 `--output` 时，可用 `--embeddings` 指向已有归档。
 
