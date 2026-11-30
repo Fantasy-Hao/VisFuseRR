@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 data/
 output/
+results/
 model/
 ms-swift
 ms-swift.zip

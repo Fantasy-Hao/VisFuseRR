@@ -5,7 +5,7 @@ from functools import partial
 
 from utils import positive_int
 
-from . import rerank, rerank_parser
+from . import infer, rerank_parser
 from .model import Qwen38Listwise
 
 
@@ -60,7 +60,7 @@ class Checkpoint:
 
 
 def main(argv=None):
-    cli = rerank_parser("Rerank candidates with locally served Qwen3.8-27B-FP8")
+    cli = rerank_parser("Save candidate rankings and evidence from locally served Qwen3.8-27B-FP8")
     cli.add_argument("--base-url", default=Qwen38Listwise.BASE_URL, help="Loopback vLLM endpoint ending in /v1")
     cli.add_argument(
         "--workers", type=positive_int, default=2,
@@ -105,7 +105,7 @@ def main(argv=None):
                 yield partial(model.rank_pages, checkpoint=checkpoint), checkpoint
 
     try:
-        rerank(args, open_ranker, method="listwise", model_name=Qwen38Listwise.NAME, workers=args.workers)
+        infer(args, open_ranker, method="listwise", model_name=Qwen38Listwise.NAME, workers=args.workers)
     except (FileNotFoundError, ValueError) as error:
         cli.error(str(error))
 

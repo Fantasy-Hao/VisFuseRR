@@ -28,8 +28,11 @@ bash run.sh retrieve-grid --dataset-name longdocurl --fusion sigmoid-zscore --to
 
 # 查询权重搜索
 bash run.sh retrieve-query --dataset-name mmdocir --topk 50
+bash run.sh retrieve-query --dataset-name docscope --split test --topk 50
+bash run.sh retrieve-query --dataset-name longdocurl --topk 50
 
-# Pointwise 重排
+# 重排
+# Pointwise 推理
 bash run.sh pointwise --dataset-name mmdocir --topk 10 \
   --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
 bash run.sh pointwise --dataset-name docscope --split test --topk 10 \
@@ -37,7 +40,12 @@ bash run.sh pointwise --dataset-name docscope --split test --topk 10 \
 bash run.sh pointwise --dataset-name longdocurl --topk 10 \
   --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
 
-# Listwise 重排
+# Pointwise 指标
+bash run.sh rerank pointwise --dataset-name mmdocir
+bash run.sh rerank pointwise --dataset-name docscope --split test
+bash run.sh rerank pointwise --dataset-name longdocurl
+
+# Listwise 推理
 CUDA_VISIBLE_DEVICES=0 bash run.sh serve
 bash run.sh listwise --dataset-name mmdocir --topk 10 \
   --embedding-model-name Qwen3-VL-Embedding-8B
@@ -45,6 +53,11 @@ bash run.sh listwise --dataset-name docscope --split test --topk 10 \
   --embedding-model-name Qwen3-VL-Embedding-8B
 bash run.sh listwise --dataset-name longdocurl --topk 10 \
   --embedding-model-name Qwen3-VL-Embedding-8B
+
+# Listwise 指标
+bash run.sh rerank listwise --dataset-name mmdocir
+bash run.sh rerank listwise --dataset-name docscope --split test
+bash run.sh rerank listwise --dataset-name longdocurl
 
 HELP
 }

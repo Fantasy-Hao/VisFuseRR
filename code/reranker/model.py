@@ -9,7 +9,6 @@ from io import BytesIO
 from time import perf_counter
 from urllib.parse import urlsplit
 
-import httpx
 from PIL import Image
 
 from utils import IMAGE_SIZE, local_device, open_rgb
@@ -152,6 +151,8 @@ class Qwen38Listwise:
     @classmethod
     @contextmanager
     def connect(cls, base_url, read_timeout, **options):
+        import httpx
+
         endpoint = urlsplit(base_url)
         if (
             endpoint.scheme != "http" or endpoint.hostname not in {"127.0.0.1", "::1"}
@@ -186,6 +187,8 @@ class Qwen38Listwise:
         return {**result, "request_key": key, "checkpoint_reused": cached is not None}
 
     def _request_ranking(self, payload, page_ids):
+        import httpx
+
         started = perf_counter()
         try:
             response = self.client.post("chat/completions", json=payload)

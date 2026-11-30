@@ -20,10 +20,11 @@
 python -m pip install -r requirements-qwen.txt
 bash run.sh encode --dataset-name mmdocir
 bash run.sh retrieve --dataset-name mmdocir --fusion sigmoid-zscore --alpha 0.60 --topk 50
-bash run.sh rerank pointwise --dataset-name mmdocir --topk 10
+bash run.sh pointwise --dataset-name mmdocir --topk 10
+bash run.sh rerank pointwise --dataset-name mmdocir
 ```
 
-- `bash run.sh --help` 显示各阶段入口。`bash run.sh pointwise` 和 `bash run.sh rerank pointwise` 运行同一流程；`bash run.sh rerank` 省略方法时默认 pointwise。
+- `bash run.sh --help` 显示各阶段入口。`pointwise` 和 `listwise` 保存模型推理产物。`rerank` 读取已保存的产物和数据集标注，生成最终排序和指标，省略方法时默认 pointwise。
 - 改用其他数据集时，给各阶段传入相同的 `--dataset-name` 和适用的 `--split`、`--dataset`、`--limit`。快速检查可给各阶段加 `--limit 2 --output output/smoke`，评估文件会写到 `results/smoke/`。
 - 用 `--alpha 0`、`--alpha 1` 分别跑文本和图像单路。独立评测时，用 `retrieve --alpha` 传入预先选定的权重。
 
@@ -36,9 +37,20 @@ bash run.sh rerank pointwise --dataset-name mmdocir --topk 10
 | `retrieve-query` | `retriever.search_query` | A0 和 A3 分别为每条查询选最优权重，同时评估 A1 和 A2 单路 | `retrieval_query/` |
 
 ```bash
+# MMDocIR
 bash run.sh retrieve --dataset-name mmdocir --fusion sigmoid-zscore --alpha 0.60 --topk 50
 bash run.sh retrieve-grid --dataset-name mmdocir --fusion sigmoid-zscore --topk 50
 bash run.sh retrieve-query --dataset-name mmdocir --topk 50
+
+# DocScope test
+bash run.sh retrieve --dataset-name docscope --split test --fusion sigmoid-zscore --alpha 0.60 --topk 50
+bash run.sh retrieve-grid --dataset-name docscope --split test --fusion sigmoid-zscore --topk 50
+bash run.sh retrieve-query --dataset-name docscope --split test --topk 50
+
+# LongDocURL
+bash run.sh retrieve --dataset-name longdocurl --fusion sigmoid-zscore --alpha 0.60 --topk 50
+bash run.sh retrieve-grid --dataset-name longdocurl --fusion sigmoid-zscore --topk 50
+bash run.sh retrieve-query --dataset-name longdocurl --topk 50
 ```
 
 `retrieve-grid` 以 0.05 为步长粗搜，再以 0.01 为步长在最优粗搜点的 ±0.05 范围内细搜。`retrieval_grid/` 下的评估产物另含 `gridsearch.json`。
@@ -62,12 +74,13 @@ CUDA_VISIBLE_DEVICES=0 bash run.sh serve
 
 服务脚本按单张 RTX PRO 6000 96 GB 配置。vLLM 从检查点识别 FP8 量化，计算 dtype 为 BF16。上下文上限为 131,072 token，默认 2 条并发，每条最多 10 张图，显存利用率为 0.90。可用 `QWEN38_MODEL_DIR` 和 `QWEN38_PORT` 指定路径和端口。
 
-服务就绪后，在同一台服务器的另一个终端用已有检索产物运行重排。以下命令先跑 3 条，确认正常后可省略 `--limit`。
+服务就绪后，在另一个终端用已有检索产物运行推理。以下命令先跑 3 条，确认正常后可省略第一条命令的 `--limit`。第二条命令可在保存了推理产物和数据集的机器上单独运行。
 
 ```bash
 bash run.sh listwise --dataset-name mmdocir --topk 10 --limit 3 \
   --candidates output/retriever/mmdocir/Qwen3VLEmb8B/retrieval/topk_candidates.jsonl \
   --output output/listwise-local-smoke
+bash run.sh rerank listwise --dataset-name mmdocir --output output/listwise-local-smoke
 ```
 
 客户端只连接本机回环地址，默认使用 `http://127.0.0.1:8000/v1`。自定义端口时传 `--base-url`。默认提交完整 OCR 和原尺寸页面图像。思考预算为 32,768 token，最终答案预留 16,384 token，生成总预算为 49,152 token，可给输入预留 81,920 token。预算可由 `--thinking-budget` 和 `--max-tokens` 调整。读取超时默认 1,800 秒，可用 `--read-timeout` 修改。
@@ -76,7 +89,7 @@ bash run.sh listwise --dataset-name mmdocir --topk 10 --limit 3 \
 
 Listwise 将成功和回退结果增量写入重排输出目录下的 `checkpoint.jsonl`，每行是一个 UTF-8 JSON 结果。写入批大小是 `2 × --workers`，默认 2 路推理、每 4 条落盘，正常结束或按 Ctrl+C 中断时会写出已收集的余量。进度分别显示成功、回退、复用和已落盘条数。HTTP 失败会记录状态码和服务端错误消息。
 
-使用相同的 `--output`、输入和推理参数重跑即可从 `checkpoint.jsonl` 续跑。程序会报告读取的成功记录数，发现未写完的末行时会移除该行，并重试失败或未完成的查询。JSONL 中保留历史回退记录。全部处理完后会生成每个查询一行、按 `qid` 排序的 `rerank_scores.jsonl` 和评估指标。更换后端权重或需要全新实验时，使用新的 `--output`，并通过 `--candidates` 指向已有候选文件。
+使用相同的 `--output`、输入和推理参数重跑即可从 `checkpoint.jsonl` 续跑。程序会报告读取的成功记录数，发现未写完的末行时会移除该行，并重试失败或未完成的查询。JSONL 中保留历史回退记录。全部处理完后会生成每个查询一行、按 `qid` 排序的 `rerank_scores.jsonl`。更换后端权重或需要全新实验时，使用新的 `--output`，并通过 `--candidates` 指向已有候选文件。
 
 ## 产物与指标
 
@@ -86,9 +99,12 @@ Listwise 将成功和回退结果增量写入重排输出目录下的 `checkpoin
 | 固定权重检索 | `retriever/<数据集>/<编码器>/retrieval/topk_candidates.jsonl` | `retrieval/metrics_retrieval.json` |
 | 全局权重搜索 | `retriever/<数据集>/<编码器>/retrieval_grid/topk_candidates.jsonl` | `retrieval_grid/metrics_retrieval.json`、`gridsearch.json` |
 | 逐查询权重搜索 | `retriever/<数据集>/<编码器>/retrieval_query/<组别>/topk_candidates.jsonl` | `retrieval_query/metrics_ablation.json` |
-| 重排 | `reranker/<数据集>/<编码器>/rerank/<方式>/<模型>/rerank_scores.jsonl` | 同级相对目录下的 `metrics_rerank.json`，Listwise 另有 `metrics_localization.json` |
+| 重排推理 | `reranker/<数据集>/<编码器>/rerank/<方式>/<模型>/rerank_scores.jsonl`，Listwise 另有 `checkpoint.jsonl` | — |
+| 重排评估 | — | 对应的 `reranker/<数据集>/<编码器>/rerank/<方式>/<模型>/` 下写入 `rerank_rankings.jsonl` 和 `metrics_rerank.json`，Listwise 另有 `metrics_localization.json` |
 
 使用默认目录时，MMDocIR 的 Qwen Listwise 推理产物在 `output/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`，评估产物在 `results/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`。使用默认检索候选全量运行或续跑时，在项目根目录执行 `bash run.sh listwise --dataset-name mmdocir --topk 10`。
+
+新推理文件包含原始检索顺序。Pointwise 评估根据模型分数排序，同分沿用检索顺序。Listwise 评估使用已保存的模型顺序和证据框。评估默认处理文件中的全部查询，`--scores` 可指定其他位置的推理文件。旧推理文件需要配套的原始检索候选，可通过 `--candidates` 指定。使用非默认编码器、重排模型或输出目录时，评估阶段传入对应的 `--embedding-model-name`、`--reranker-model-name` 或 `--output`。
 
 `--output output/<实验名>` 对应 `results/<实验名>`。其他输出路径以其目录名在 `results/` 下建立子目录。重复运行同一配置会覆盖对应文件，做对照时可给每组指定独立的 `--output`。
 

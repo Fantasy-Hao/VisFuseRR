@@ -1,27 +1,29 @@
-"""Shared candidate loading, execution and evaluation for page reranking."""
+"""Shared candidate loading and inference for page reranking."""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
 from utils import (
-    experiment_folder, parallel_map, positive_int, read_jsonl, report_progress,
-    rerank_document_inputs, results_dir, retrieval_dir, write_json,
+    experiment_folder, parallel_map, positive_int, query_key, read_jsonl, report_progress,
+    rerank_document_inputs, retrieval_dir, write_json,
 )
 
 
-def rerank_parser(description):
+def rerank_parser(description, *, topk=10):
     from dataset import parser
     from retriever.model import DEFAULT_EMBEDDER, EMBEDDERS
 
     cli = parser(description)
     cli.add_argument("--embedding-model-name", choices=EMBEDDERS, default=DEFAULT_EMBEDDER)
-    cli.add_argument("--topk", type=positive_int, default=10)
+    cli.add_argument("--topk", type=positive_int, default=topk)
     cli.add_argument("--candidates", type=Path, help="Override the retrieval candidate JSONL file")
     return cli
 
 
-def _candidate_rankings(dataset, queries, path, topk):
+def candidate_rankings(dataset, queries, path, topk):
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing retrieval candidates at {path}. Run bash run.sh retrieve first.")
     candidates = {}
     for position, row in enumerate(read_jsonl(path), 1):
         if not isinstance(row, dict) or type(row.get("qid")) is not int:
@@ -51,23 +53,27 @@ def _candidate_rankings(dataset, queries, path, topk):
     return rankings
 
 
-def rerank(args, open_ranker, *, method, model_name, workers=1):
-    from dataset import dataset_from_args
-    from .metrics import evaluate, evaluate_localization
+def rerank_dir(args, method, model_name):
+    model_dir = quote(model_name, safe="/" if method == "listwise" else "")
+    return args.output / "reranker" / experiment_folder(args) / "rerank" / method / model_dir
 
-    path = args.candidates or retrieval_dir(args) / "retrieval" / "topk_candidates.jsonl"
-    if not path.is_file():
-        raise FileNotFoundError(f"Missing retrieval candidates at {path}. Run bash run.sh retrieve first.")
+
+def retrieval_candidates_path(args):
+    return args.candidates or retrieval_dir(args) / "retrieval" / "topk_candidates.jsonl"
+
+
+def infer(args, open_ranker, *, method, model_name, workers=1):
+    from dataset import dataset_from_args
+
+    path = retrieval_candidates_path(args)
     is_listwise = method == "listwise"
-    model_dir = quote(model_name, safe="/" if is_listwise else "")
-    output_dir = args.output / "reranker" / experiment_folder(args) / "rerank" / method / model_dir
-    metrics_dir = results_dir(args, output_dir)
+    output_dir = rerank_dir(args, method, model_name)
     dataset = dataset_from_args(args)
-    queries, texts = dataset.load(args.limit, include_ocr=is_listwise, include_layouts=is_listwise)
+    queries, texts = dataset.load(args.limit, include_ocr=is_listwise)
     if not queries:
         raise ValueError("No queries selected for reranking")
     print(f"Loading retrieval candidates from {path}", flush=True)
-    before = _candidate_rankings(dataset, queries, path, args.topk)
+    before = candidate_rankings(dataset, queries, path, args.topk)
 
     label = f"{method.capitalize()} reranking queries"
     count = len(queries)
@@ -115,15 +121,15 @@ def rerank(args, open_ranker, *, method, model_name, workers=1):
                 collect(parallel_map(executor, rank_query, inputs, workers), checkpoint)
 
     results.sort(key=lambda row: row["qid"])
-    metrics = evaluate(queries, before, results)
-    failures = metrics["run"]["fallback_queries"]
-    write_json(output_dir / "rerank_scores.jsonl", results, jsonl=True)
-    write_json(metrics_dir / "metrics_rerank.json", metrics)
-    if is_listwise:
-        write_json(metrics_dir / "metrics_localization.json", evaluate_localization(queries, results))
-    print(f"Saved reranking metrics to {metrics_dir}", flush=True)
+    query_keys = {query["qid"]: query_key(query) for query in queries}
+    scores_path = output_dir / "rerank_scores.jsonl"
+    write_json(scores_path, (
+        {**row, "query_key": query_keys[row["qid"]], "retrieval_ranking": before[row["qid"]]}
+        for row in results
+    ), jsonl=True)
+    print(f"Saved reranker inference to {scores_path}", flush=True)
+    failures = sum("api_error" in row for row in results)
     if failures:
         print(f"API fallback to retrieval order: {failures}/{len(results)} queries", flush=True)
     if failures == len(results):
         raise RuntimeError("All reranking requests failed. See api_error in rerank_scores.jsonl.")
-    print(f"Recall@5: {metrics['before']['micro']['Recall@5']:.4f} -> {metrics['after']['micro']['Recall@5']:.4f}", flush=True)

@@ -1,0 +1,115 @@
+"""Build final rankings and metrics from saved reranker inference."""
+
+import math
+from pathlib import Path
+
+from dataset import dataset_from_args
+from utils import query_key, read_jsonl, results_dir, write_json
+
+from . import candidate_rankings, rerank_dir, rerank_parser, retrieval_candidates_path
+from .metrics import evaluate, evaluate_localization
+from .model import DEFAULT_RERANKER, RERANKERS, Qwen38Listwise
+
+
+def load_scores(path):
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing reranker inference at {path}. Run pointwise or listwise inference first.")
+    rows = read_jsonl(path)
+    if not rows:
+        raise ValueError(f"No inference records in {path}")
+    for qid, row in enumerate(rows):
+        if not isinstance(row, dict) or type(row.get("qid")) is not int or row["qid"] != qid:
+            raise ValueError(f"Expected one record per query in qid order, missing or invalid qid {qid} in {path}")
+    return rows
+
+
+def page_order(row, field):
+    pages = row.get(field)
+    if not isinstance(pages, list) or not pages or any(type(uid) is not int for uid in pages):
+        raise ValueError(f"Expected a nonempty {field} list of page IDs for query {row['qid']}")
+    return pages
+
+
+def pointwise_ranking(row, baseline):
+    entries = row.get("scores")
+    if not isinstance(entries, list):
+        raise ValueError(f"Expected pointwise scores for query {row['qid']}")
+    scores = {}
+    for entry in entries:
+        uid = entry.get("page_uid") if isinstance(entry, dict) else None
+        score = entry.get("score") if isinstance(entry, dict) else None
+        if type(uid) is not int or type(score) not in (int, float) or not math.isfinite(score) or uid in scores:
+            raise ValueError(f"Invalid pointwise score for query {row['qid']}")
+        scores[uid] = score
+    if scores.keys() != set(baseline):
+        raise ValueError(f"Pointwise scores do not match the retrieval candidates for query {row['qid']}")
+    return sorted(baseline, key=scores.__getitem__, reverse=True)
+
+
+def evaluate_saved(args):
+    is_listwise = args.method == "listwise"
+    default_model = Qwen38Listwise.NAME if is_listwise else DEFAULT_RERANKER
+    output_dir = rerank_dir(args, args.method, args.reranker_model_name or default_model)
+    path = args.scores or output_dir / "rerank_scores.jsonl"
+    rows = load_scores(path)
+    if args.limit is not None and args.limit > len(rows):
+        raise ValueError(f"--limit exceeds the {len(rows)} saved inference records in {path}")
+
+    current_format = any("retrieval_ranking" in row or "query_key" in row for row in rows)
+    baseline_field = "retrieval_ranking" if current_format else "ranking"
+    topk = args.topk or max(len(page_order(row, baseline_field)) for row in rows)
+    rows = rows[:args.limit]
+    dataset = dataset_from_args(args)
+    queries, _ = dataset.load(len(rows), include_layouts=is_listwise)
+    if len(queries) != len(rows):
+        raise ValueError(f"Saved query count does not match the selected dataset for {path}")
+
+    if current_format:
+        before = {}
+        for query, row in zip(queries, rows, strict=True):
+            qid = row["qid"]
+            if row.get("query_key") != query_key(query):
+                raise ValueError(f"Saved inference does not match query {qid} in the selected dataset")
+            baseline = page_order(row, "retrieval_ranking")
+            allowed = dataset.candidate_ids(query)
+            if len(baseline) != min(topk, len(allowed)) or len(set(baseline)) != len(baseline):
+                raise ValueError(f"Invalid saved retrieval candidate count for query {qid}. Check --topk.")
+            if any(uid not in allowed for uid in baseline):
+                raise ValueError(f"Saved retrieval candidates fall outside the document for query {qid}")
+            before[qid] = baseline
+    else:
+        candidates_path = retrieval_candidates_path(args)
+        print(f"Loading original retrieval candidates from {candidates_path} for legacy inference", flush=True)
+        before = candidate_rankings(dataset, queries, candidates_path, topk)
+
+    for row in rows:
+        row["ranking"] = page_order(row, "ranking") if is_listwise else pointwise_ranking(row, before[row["qid"]])
+    metrics = evaluate(queries, before, rows)
+    localization = evaluate_localization(queries, rows) if is_listwise else None
+
+    dest = results_dir(args, output_dir)
+    write_json(dest / "rerank_rankings.jsonl", ({"qid": row["qid"], "ranking": row["ranking"]} for row in rows), jsonl=True)
+    write_json(dest / "metrics_rerank.json", metrics)
+    if localization is not None:
+        write_json(dest / "metrics_localization.json", localization)
+    print(f"Saved reranking results to {dest}", flush=True)
+    print(f"Recall@5: {metrics['before']['micro']['Recall@5']:.4f} -> {metrics['after']['micro']['Recall@5']:.4f}", flush=True)
+
+
+def main(argv=None):
+    cli = rerank_parser("Build rankings and evaluate saved reranker inference", topk=None)
+    cli.add_argument("method", nargs="?", choices=("pointwise", "listwise"), default="pointwise")
+    cli.add_argument(
+        "--reranker-model-name", choices=(*RERANKERS, Qwen38Listwise.NAME),
+        help="Model name used for the inference output path",
+    )
+    cli.add_argument("--scores", type=Path, help="Override the input rerank_scores.jsonl file")
+    args = cli.parse_args(argv)
+    try:
+        evaluate_saved(args)
+    except (FileNotFoundError, ValueError) as error:
+        cli.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
