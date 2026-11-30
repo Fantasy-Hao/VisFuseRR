@@ -123,7 +123,11 @@ def load_search_inputs(args):
     return dataset, queries, embeddings
 
 
-def write_retrieval(args, queries, scored, alpha, dest, *, grid_search=False):
+def search(args):
+    dataset, queries, embeddings = load_search_inputs(args)
+    scored = score_queries(dataset, queries, embeddings, args.fusion)
+    alpha = args.alpha
+    dest = retrieval_dir(args) / "retrieval"
     metrics_dest = results_dir(args, dest)
     candidates, rankings = {}, {}
     count = len(queries)
@@ -140,16 +144,10 @@ def write_retrieval(args, queries, scored, alpha, dest, *, grid_search=False):
     print(f"Writing retrieval candidates to {dest}", flush=True)
     write_json(dest / "topk_candidates.jsonl", (candidates[query["qid"]] for query in queries), jsonl=True)
     metrics = evaluate(queries, rankings)
-    metrics["retrieval"] = {"fusion": args.fusion, "alpha": alpha, "topk": args.topk, "grid_search": grid_search}
+    metrics["retrieval"] = {"fusion": args.fusion, "alpha": alpha, "topk": args.topk}
     write_json(metrics_dest / "metrics_retrieval.json", metrics)
     print(f"Saved retrieval metrics to {metrics_dest}", flush=True)
     print(f"Retrieved {count} queries. Recall@5={metrics['micro']['Recall@5']:.4f}", flush=True)
-
-
-def search(args):
-    dataset, queries, embeddings = load_search_inputs(args)
-    scored = score_queries(dataset, queries, embeddings, args.fusion)
-    write_retrieval(args, queries, scored, args.alpha, retrieval_dir(args) / "retrieval")
 
 
 def retrieval_parser(description, *, with_fusion=False):

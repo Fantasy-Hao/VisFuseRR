@@ -28,34 +28,28 @@ bash run.sh rerank pointwise --dataset-name mmdocir
 - 改用其他数据集时，给各阶段传入相同的 `--dataset-name` 和适用的 `--split`、`--dataset`、`--limit`。快速检查可给各阶段加 `--limit 2 --output output/smoke`，评估文件会写到 `results/smoke/`。
 - 用 `--alpha 0`、`--alpha 1` 分别跑文本和图像单路。独立评测时，用 `retrieve --alpha` 传入预先选定的权重。
 
-### 三种检索模式
+### 固定权重检索与六组对照
 
 | 入口 | Python 模块 | 图像权重 | 输出子目录 |
 |---|---|---|---|
 | `retrieve` | `retriever.search` | 全部查询使用指定的 `--alpha`，默认 0.60 | `retrieval/` |
-| `retrieve-grid` | `retriever.search_grid` | 在所选查询上按平均 Recall@5 粗搜再细搜，全部查询共享最优权重 | `retrieval_grid/` |
-| `retrieve-query` | `retriever.search_query` | 对比纯文本、纯图像、两种固定 0.60 融合和逐查询权重搜索 | `retrieval_query/` |
+| `retrieve-ablation` | `retriever.search_query` | 对比两种单路、两种固定融合、按类别搜索和逐查询搜索 | `retrieval_ablation/` |
 
 ```bash
 # MMDocIR
 bash run.sh retrieve --dataset-name mmdocir --fusion sigmoid-zscore --alpha 0.60 --topk 50
-bash run.sh retrieve-grid --dataset-name mmdocir --fusion sigmoid-zscore --topk 50
-bash run.sh retrieve-query --dataset-name mmdocir --topk 50
+bash run.sh retrieve-ablation --dataset-name mmdocir --topk 50
 
 # DocScope test
 bash run.sh retrieve --dataset-name docscope --split test --fusion sigmoid-zscore --alpha 0.60 --topk 50
-bash run.sh retrieve-grid --dataset-name docscope --split test --fusion sigmoid-zscore --topk 50
-bash run.sh retrieve-query --dataset-name docscope --split test --topk 50
+bash run.sh retrieve-ablation --dataset-name docscope --split test --topk 50
 
 # LongDocURL
 bash run.sh retrieve --dataset-name longdocurl --fusion sigmoid-zscore --alpha 0.60 --topk 50
-bash run.sh retrieve-grid --dataset-name longdocurl --fusion sigmoid-zscore --topk 50
-bash run.sh retrieve-query --dataset-name longdocurl --topk 50
+bash run.sh retrieve-ablation --dataset-name longdocurl --topk 50
 ```
 
-`retrieve-grid` 以 0.05 为步长粗搜，再以 0.01 为步长在最优粗搜点的 ±0.05 范围内细搜。`retrieval_grid/` 下的评估产物另含 `gridsearch.json`。
-
-`retrieve-query` 使用同一批查询、向量和候选页完成五组对照。α 表示图像权重。
+`retrieve-ablation` 使用同一批查询、向量和候选页一次完成六组对照。`retrieve-query` 也可调用此入口。α 表示图像权重。
 
 | 组别 | 方法 | α |
 |---|---|---:|
@@ -63,9 +57,12 @@ bash run.sh retrieve-query --dataset-name longdocurl --topk 50
 | `image_only` | 纯页面图像 | 1.00 |
 | `raw_fixed` | 原始分数融合 | 0.60 |
 | `calibrated_fixed` | `sigmoid-zscore` 校准分数融合 | 0.60 |
+| `category_search` | `sigmoid-zscore` 校准分数融合 | 每个答案类别共享一个搜索权重 |
 | `query_search` | `sigmoid-zscore` 校准分数融合 | 逐查询搜索 |
 
-`query_search` 使用证据页标注，对每条查询在 0.00 到 1.00 上以 0.01 为步长最大化 Recall@5。同分时选择最接近 0.60 的权重，距离相同取较小值。该组给出权重网格下的 Recall@5 oracle 上界。默认将各组候选写入 `output/retriever/<数据集>/<编码器>/retrieval_query/<组别>/topk_candidates.jsonl`，汇总指标和逐查询权重写入 `results/retriever/<数据集>/<编码器>/retrieval_query/metrics_ablation.json`。
+两种搜索共用 α = 0.00–1.00、步长 0.01 的网格。同分时选择最接近 0.60 的权重，距离相同取较小值。`category_search` 最大化类内平均 Recall@5，MMDocIR 按内容类型，DocScope 按 `extract_class`，LongDocURL 按 `answer_format`。缺失类别的查询使用固定 α = 0.60。`query_search` 逐条最大化 Recall@5，给出该网格下的 oracle 上界。两种搜索都在当前评测数据上选权重并评估。
+
+每组保存候选排名。`metrics_ablation.json` 记录六组指标、逐查询权重和类别权重。
 
 输入向量可用 `--embeddings` 指定。如果向量归档来自同一版本数据的其他路径，确认查询和页面 ID 对应后加 `--allow-moved-archive`。自定义 `--output` 时，可用 `--embeddings` 指向已有归档。
 
@@ -105,17 +102,16 @@ Listwise 将成功和回退结果增量写入重排输出目录下的 `checkpoin
 |---|---|---|
 | 编码 | `retriever/<数据集>/<编码器>/encode/embeddings.npz` | — |
 | 固定权重检索 | `retriever/<数据集>/<编码器>/retrieval/topk_candidates.jsonl` | `retrieval/metrics_retrieval.json` |
-| 全局权重搜索 | `retriever/<数据集>/<编码器>/retrieval_grid/topk_candidates.jsonl` | `retrieval_grid/metrics_retrieval.json`、`gridsearch.json` |
-| 逐查询权重搜索 | `retriever/<数据集>/<编码器>/retrieval_query/<组别>/topk_candidates.jsonl` | `retrieval_query/metrics_ablation.json` |
+| 六组检索对照 | `retriever/<数据集>/<编码器>/retrieval_ablation/<组别>/topk_candidates.jsonl` | `retrieval_ablation/metrics_ablation.json` |
 | 重排推理 | `reranker/<数据集>/<编码器>/rerank/<方式>/<模型>/rerank_scores.jsonl`，Listwise 另有 `checkpoint.jsonl` | — |
 | 重排评估 | — | 对应的 `reranker/<数据集>/<编码器>/rerank/<方式>/<模型>/` 下写入 `rerank_rankings.jsonl` 和 `metrics_rerank.json`，Listwise 另有 `metrics_localization.json` |
 
 使用默认目录时，MMDocIR 的 Qwen Listwise 推理产物在 `output/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`，评估产物在 `results/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`。使用默认检索候选全量运行或续跑时，在项目根目录执行 `bash run.sh listwise --dataset-name mmdocir --topk 10`。
 
-新推理文件包含原始检索顺序。Pointwise 评估根据模型分数排序，同分沿用检索顺序。Listwise 评估使用已保存的模型顺序和证据框。评估默认处理文件中的全部查询，`--scores` 可指定其他位置的推理文件。旧推理文件需要配套的原始检索候选，可通过 `--candidates` 指定。使用非默认编码器、重排模型或输出目录时，评估阶段传入对应的 `--embedding-model-name`、`--reranker-model-name` 或 `--output`。
+新推理文件包含原始检索顺序。Pointwise 评估根据模型分数排序，同分沿用检索顺序。Listwise 评估使用已保存的模型顺序和证据框。评估默认处理文件中的全部查询，`--scores` 可指定其他位置的推理文件。旧推理文件需要用 `--candidates` 指定该次推理的原始候选，例如历史 Pointwise 产物对应的 `retrieval_grid/topk_candidates.jsonl`。使用非默认编码器、重排模型或输出目录时，评估阶段传入对应的 `--embedding-model-name`、`--reranker-model-name` 或 `--output`。
 
 `--output output/<实验名>` 对应 `results/<实验名>`。其他输出路径以其目录名在 `results/` 下建立子目录。重复运行同一配置会覆盖对应文件，做对照时可给每组指定独立的 `--output`。
 
 `Hit@K` 表示至少命中一个证据页，`Recall@K` 表示命中的证据页比例，`RecallAll@K` 表示命中全部证据页。`IoU@0.5` 在召回且带有效框的标注页上计算，`end_to_end_IoU@0.5` 将未召回的标注页计为失败。DocScope 另报 `fact_coverage@0.5`，每条事实命中至少一个可接受的区域即记为覆盖。
 
-历史 MMDocIR 实验见[报告索引](report/README.md)。报告记录当时的 API 实现与自适应加权等实验；当前 CLI 使用本地权重和全局图像权重，不包含这些历史功能。
+历史 MMDocIR 实验见[报告索引](report/README.md)，其中记录了当时的 API 实现与自适应加权实验。

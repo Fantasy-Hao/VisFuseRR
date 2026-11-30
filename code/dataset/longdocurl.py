@@ -60,6 +60,7 @@ class LongDocURL:
                 "query": item["question"], "group": item["task_tag"], "cand_span": [start, end - 1],
                 "gt_pages": sorted({start + page - 1 for page in pages}),
                 "content_type": item["evidence_sources"],
+                "answer_format": item.get("answer_format"),
                 "subtasks": item.get("subTask", []),
             }
             if include_layouts:
