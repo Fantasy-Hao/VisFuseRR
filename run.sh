@@ -21,19 +21,13 @@ bash run.sh retrieve --dataset-name docscope --split test \
 bash run.sh retrieve --dataset-name longdocurl \
   --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --alpha 0.60 --topk 50
 
-# 网格权重搜索
-bash run.sh retrieve --dataset-name mmdocir \
-  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --grid-search --topk 50 \
-  --embeddings output/retriever/mmdocir/Qwen3VLEmb8B/encode/embeddings.npz \
-  --output output/retrieval-grid
-bash run.sh retrieve --dataset-name docscope --split test \
-  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --grid-search --topk 50 \
-  --embeddings output/retriever/docscope/test/Qwen3VLEmb8B/encode/embeddings.npz \
-  --output output/retrieval-grid
-bash run.sh retrieve --dataset-name longdocurl \
-  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --grid-search --topk 50 \
-  --embeddings output/retriever/longdocurl/Qwen3VLEmb8B/encode/embeddings.npz \
-  --output output/retrieval-grid
+# 全局权重搜索
+bash run.sh retrieve-grid --dataset-name mmdocir --fusion sigmoid-zscore --topk 50
+bash run.sh retrieve-grid --dataset-name docscope --split test --fusion sigmoid-zscore --topk 50
+bash run.sh retrieve-grid --dataset-name longdocurl --fusion sigmoid-zscore --topk 50
+
+# 查询权重搜索
+bash run.sh retrieve-query --dataset-name mmdocir --topk 50
 
 # Pointwise 重排
 bash run.sh pointwise --dataset-name mmdocir --topk 10 \
@@ -62,6 +56,10 @@ fi
 case "$command" in
   encode)    exec bash code/retriever/run_encode.sh "$@" ;;
   retrieve)  exec bash code/retriever/run_retrieve.sh "$@" ;;
+  retrieve-grid|retrieve-query)
+    export PYTHONPATH="$PWD/code${PYTHONPATH:+:$PYTHONPATH}"
+    exec python -m "retriever.search_${command#retrieve-}" "$@"
+    ;;
   pointwise) exec bash code/reranker/run_pointwise.sh "$@" ;;
   serve)     exec bash code/reranker/run_listwise.sh serve "$@" ;;
   listwise)  exec bash code/reranker/run_listwise.sh "$@" ;;

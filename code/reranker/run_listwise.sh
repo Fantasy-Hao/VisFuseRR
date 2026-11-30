@@ -22,7 +22,10 @@ model_dir="${QWEN38_MODEL_DIR:-model/Qwen3.8-27B-FP8}"
 if [[ -z "${QWEN38_MODEL_DIR:-}" && ! -d "$model_dir" && -d Qwen3.8-27B-FP8 ]]; then
   model_dir=Qwen3.8-27B-FP8
 fi
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+
+export HF_HUB_OFFLINE=1
+export OMP_NUM_THREADS=8
+export TRANSFORMERS_OFFLINE=1
 
 exec vllm serve "$model_dir" \
   --served-model-name Qwen/Qwen3.8-27B-FP8 \
@@ -30,7 +33,7 @@ exec vllm serve "$model_dir" \
   --port "${QWEN38_PORT:-8000}" \
   --dtype bfloat16 \
   --tensor-parallel-size 1 \
-  --gpu-memory-utilization 0.90 \
+  --gpu-memory-utilization 0.95 \
   --max-model-len 131072 \
   --max-num-seqs 2 \
   --enable-chunked-prefill \

@@ -25,7 +25,29 @@ bash run.sh rerank pointwise --dataset-name mmdocir --topk 10
 
 - `bash run.sh --help` 显示各阶段入口。`bash run.sh pointwise` 和 `bash run.sh rerank pointwise` 运行同一流程；`bash run.sh rerank` 省略方法时默认 pointwise。
 - 改用其他数据集时，给各阶段传入相同的 `--dataset-name` 和适用的 `--split`、`--dataset`、`--limit`。快速检查可给各阶段加 `--limit 2 --output output/smoke`，评估文件会写到 `results/smoke/`。
-- 用 `--alpha 0`、`--alpha 1` 分别跑文本和图像单路。`--grid-search` 在本次选择的查询上拟合全局图像权重，独立评测时使用预先选定的 `--alpha`。
+- 用 `--alpha 0`、`--alpha 1` 分别跑文本和图像单路。独立评测时，用 `retrieve --alpha` 传入预先选定的权重。
+
+### 三种检索模式
+
+| 入口 | Python 模块 | 图像权重 | 输出子目录 |
+|---|---|---|---|
+| `retrieve` | `retriever.search` | 全部查询使用指定的 `--alpha`，默认 0.60 | `retrieval/` |
+| `retrieve-grid` | `retriever.search_grid` | 在所选查询上按平均 Recall@5 粗搜再细搜，全部查询共享最优权重 | `retrieval_grid/` |
+| `retrieve-query` | `retriever.search_query` | A0 和 A3 分别为每条查询选最优权重，同时评估 A1 和 A2 单路 | `retrieval_query/` |
+
+```bash
+bash run.sh retrieve --dataset-name mmdocir --fusion sigmoid-zscore --alpha 0.60 --topk 50
+bash run.sh retrieve-grid --dataset-name mmdocir --fusion sigmoid-zscore --topk 50
+bash run.sh retrieve-query --dataset-name mmdocir --topk 50
+```
+
+`retrieve-grid` 以 0.05 为步长粗搜，再以 0.01 为步长在最优粗搜点的 ±0.05 范围内细搜。`retrieval_grid/` 下的评估产物另含 `gridsearch.json`。
+
+`retrieve-query` 同时评估 A0（`sigmoid-zscore` 融合）、A1（纯页面文本）、A2（纯页面图像）和 A3（原始分数融合）。A0 和 A3 分别对每条查询在 0.00 到 1.00 上以 0.01 为步长搜索图像权重，最大化该查询的 Recall@5。同分时选择最接近 0.60 的权重，距离相同取较小值。A1 和 A2 的权重分别固定为 0 和 1。
+
+A0 和 A3 使用证据页标注选择权重，结果代表给定权重网格下的 Recall@5 oracle 上界。默认将各组候选写入 `output/retriever/<数据集>/<编码器>/retrieval_query/<组别>/topk_candidates.jsonl`，汇总指标和逐查询权重写入 `results/retriever/<数据集>/<编码器>/retrieval_query/metrics_ablation.json`。
+
+输入向量可用 `--embeddings` 指定。如果向量归档来自同一版本数据的其他路径，确认查询和页面 ID 对应后加 `--allow-moved-archive`。自定义 `--output` 时，可用 `--embeddings` 指向已有归档。
 
 ## 本地 Listwise 重排
 
@@ -61,7 +83,9 @@ Listwise 将成功和回退结果增量写入重排输出目录下的 `checkpoin
 | 阶段 | `output/` 推理产物 | `results/` 评估产物 |
 |---|---|---|
 | 编码 | `retriever/<数据集>/<编码器>/encode/embeddings.npz` | — |
-| 检索 | `retriever/<数据集>/<编码器>/retrieval/topk_candidates.jsonl` | 同级相对目录下的 `metrics_retrieval.json`，开启网格搜索时另有 `gridsearch.json` |
+| 固定权重检索 | `retriever/<数据集>/<编码器>/retrieval/topk_candidates.jsonl` | `retrieval/metrics_retrieval.json` |
+| 全局权重搜索 | `retriever/<数据集>/<编码器>/retrieval_grid/topk_candidates.jsonl` | `retrieval_grid/metrics_retrieval.json`、`gridsearch.json` |
+| 逐查询权重搜索 | `retriever/<数据集>/<编码器>/retrieval_query/<组别>/topk_candidates.jsonl` | `retrieval_query/metrics_ablation.json` |
 | 重排 | `reranker/<数据集>/<编码器>/rerank/<方式>/<模型>/rerank_scores.jsonl` | 同级相对目录下的 `metrics_rerank.json`，Listwise 另有 `metrics_localization.json` |
 
 使用默认目录时，MMDocIR 的 Qwen Listwise 推理产物在 `output/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`，评估产物在 `results/reranker/mmdocir/Qwen3VLEmb8B/rerank/listwise/Qwen/Qwen3.8-27B-FP8/`。使用默认检索候选全量运行或续跑时，在项目根目录执行 `bash run.sh listwise --dataset-name mmdocir --topk 10`。
