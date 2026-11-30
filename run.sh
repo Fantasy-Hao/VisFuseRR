@@ -41,9 +41,12 @@ bash run.sh pointwise --dataset-name longdocurl --topk 10 \
   --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
 
 # Pointwise 指标
-bash run.sh rerank pointwise --dataset-name mmdocir
-bash run.sh rerank pointwise --dataset-name docscope --split test
-bash run.sh rerank pointwise --dataset-name longdocurl
+bash run.sh rerank pointwise --dataset-name mmdocir \
+  --candidates output/retriever/mmdocir/Qwen3VLEmb8B/retrieval_grid/topk_candidates.jsonl
+bash run.sh rerank pointwise --dataset-name docscope --split test \
+  --candidates output/retriever/docscope/test/Qwen3VLEmb8B/retrieval_grid/topk_candidates.jsonl
+bash run.sh rerank pointwise --dataset-name longdocurl \
+  --candidates output/retriever/longdocurl/Qwen3VLEmb8B/retrieval_grid/topk_candidates.jsonl
 
 # Listwise 推理
 CUDA_VISIBLE_DEVICES=0 bash run.sh serve
