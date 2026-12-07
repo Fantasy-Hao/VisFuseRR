@@ -13,6 +13,11 @@ param(
     [string]$Folder = 'results'
 )
 
+$sshUser = 'root'
+$sshHostName = 'connect.westd.seetacloud.com'
+$sshPort = 37936
+$sshKeyPath = ''
+
 $ErrorActionPreference = 'Stop'
 $remoteResults = '/root/autodl-fs/VisFuseRR/results'
 $localResults = Join-Path $PSScriptRoot 'results'
@@ -39,10 +44,16 @@ if (-not (Test-Path -LiteralPath $destinationParent -PathType Container)) {
     New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
 }
 
-Write-Host "Downloading research:$remoteFolder -> $localFolder"
+$remoteTarget = "${sshUser}@${sshHostName}:$remoteFolder"
+Write-Host "Downloading $remoteTarget -> $localFolder"
 Push-Location -LiteralPath $destinationParent
 try {
-    & scp -pr -P 56770 -o 'HostName=connect.westc.seetacloud.com' "root@research:$remoteFolder" .
+    $scpArgs = @('-pr', '-P', $sshPort, '-o', "User=$sshUser", '-o', "HostName=$sshHostName")
+    if ($sshKeyPath) {
+        $scpArgs += @('-i', $sshKeyPath)
+    }
+    $scpArgs += @($remoteTarget, '.')
+    & scp @scpArgs
     if ($LASTEXITCODE -ne 0) {
         throw "scp failed with exit code $LASTEXITCODE."
     }
