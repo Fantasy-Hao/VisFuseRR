@@ -136,8 +136,13 @@ def embeddings_path(args):
 
 
 def archive_selection(args):
-    directory = args.dataset or ROOT / "data" / args.dataset_name
+    directory = dataset_root(args)
     return [dataset_folder(args).as_posix(), str(directory.resolve()), args.embedding_model_name]
+
+
+def dataset_root(args):
+    name = "vidore" if args.dataset_name == "vidore_v3" else args.dataset_name
+    return args.dataset or ROOT / "data" / name
 
 
 def query_key(query):
@@ -154,7 +159,12 @@ def retrieval_dir(args):
 
 
 def experiment_folder(args):
-    return dataset_folder(args) / embedding_folder(args.embedding_model_name)
+    visual = args.embedding_model_name
+    text = getattr(args, "text_embedding_model_name", None) or visual
+    name = embedding_folder(visual)
+    if text != visual:
+        name += f"__text-{embedding_folder(text)}"
+    return dataset_folder(args) / name
 
 
 def results_dir(args, artifact_dir):
@@ -168,4 +178,11 @@ def dataset_folder(args):
     folder = Path(args.dataset_name)
     if args.dataset_name == "docscope":
         return folder / (args.split or "test")
+    if args.dataset_name == "vidore_v3":
+        subset = getattr(args, "subset", None)
+        language = getattr(args, "language", None)
+        for selector in (subset, language):
+            if selector and (not selector.isascii() or not selector.replace("_", "").isalnum()):
+                raise ValueError("ViDoRe subset and language must use letters, digits or underscores")
+        return folder / (subset.removeprefix("vidore_v3_") if subset else "all") / (language or "all")
     return folder

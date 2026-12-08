@@ -1,0 +1,161 @@
+"""Shared candidate selection, scoring and output utilities for page retrieval."""
+
+import json
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from zipfile import BadZipFile
+
+import numpy as np
+
+from dataset import dataset_from_args, parser
+from utils import (
+    atomic_output, dataset_folder, embeddings_path, group_candidates, positive_int,
+    report_progress, results_dir, write_json,
+)
+
+from .embeddings import load_embeddings
+from .metrics import KS, evaluate
+from .model import encoder_options
+
+
+@dataclass(frozen=True)
+class CandidatePool:
+    query: dict
+    page_ids: np.ndarray
+    text_scores: np.ndarray
+    image_scores: np.ndarray
+    indices: np.ndarray
+    text_positions: np.ndarray
+    image_positions: np.ndarray
+
+
+def rank(scores, page_ids, topk):
+    return np.lexsort((page_ids, -scores))[:topk]
+
+
+def candidate_pool(query, page_ids, text_scores, image_scores, text_topk, image_topk):
+    text_order = rank(text_scores, page_ids, text_topk)
+    image_order = rank(image_scores, page_ids, image_topk)
+    union = np.union1d(text_order, image_order)
+    return CandidatePool(
+        query, page_ids[union], text_scores[union], image_scores[union], union,
+        np.searchsorted(union, text_order), np.searchsorted(union, image_order),
+    )
+
+
+def validate_depths(args):
+    if args.topk < max(KS):
+        raise ValueError(f"--topk must be at least {max(KS)} to report all retrieval metrics")
+    if args.image_topk + args.text_topk < args.topk:
+        raise ValueError("The sum of --image-topk and --text-topk must be at least --topk")
+
+
+def score_queries(dataset, queries, embeddings):
+    for group in group_candidates(queries):
+        page_ids = np.asarray(dataset.candidate_ids(group[0]))
+        try:
+            indices = [embeddings.page_index[uid] for uid in page_ids]
+            visual = np.stack([embeddings.visual_queries[query["qid"]] for query in group])
+            text = np.stack([embeddings.text_queries[query["qid"]] for query in group])
+        except KeyError as error:
+            raise ValueError("The archive does not cover this selection. Re-run encode for these queries.") from error
+        page_texts, page_images = embeddings.texts[indices], embeddings.images[indices]
+        for start in range(0, len(group), 64):
+            end = start + 64
+            text_scores = text[start:end] @ page_texts.T
+            image_scores = visual[start:end] @ page_images.T
+            for query, raw_text, raw_image in zip(group[start:end], text_scores, image_scores, strict=True):
+                if not (np.isfinite(raw_text).all() and np.isfinite(raw_image).all()):
+                    raise ValueError(f"Non-finite retrieval scores for query {query['qid']}. Check the embeddings.")
+                yield query, page_ids, raw_text, raw_image
+
+
+def candidate_record(pool, scores, order, *, page_metadata=None):
+    candidates = []
+    for position, index in enumerate(order, 1):
+        uid = int(pool.page_ids[index])
+        item = {"page_uid": uid, "rank": position, "score": float(scores[index]),
+                "text_score": float(pool.text_scores[index]), "image_score": float(pool.image_scores[index])}
+        if page_metadata is not None:
+            item.update(page_metadata(uid))
+        candidates.append(item)
+    return {
+        **{key: value for key, value in pool.query.items() if not key.startswith("gt_")},
+        "candidates": candidates,
+    }
+
+
+def load_search_inputs(args):
+    print(f"Loading {dataset_folder(args)} queries", flush=True)
+    dataset = dataset_from_args(args)
+    queries, _ = dataset.load(args.limit)
+    if not queries:
+        raise ValueError("No queries selected for retrieval")
+    print(f"Loading embeddings for {len(queries)} queries from {embeddings_path(args)}", flush=True)
+    embeddings = load_embeddings(args, queries, allow_moved_archive=args.allow_moved_archive)
+    return dataset, queries, embeddings
+
+
+def run_retrieval(args, score_pools, outputs, metrics_filename):
+    """Share candidate generation and output across scoring methods."""
+    validate_depths(args)
+    dataset, queries, embeddings = load_search_inputs(args)
+    vidore = args.dataset_name == "vidore_v3"
+    page_metadata = dataset.page_metadata if vidore else None
+    pools = (
+        (candidate_pool(query, ids, text, image, args.text_topk, args.image_topk), text, image)
+        for query, ids, text, image in score_queries(dataset, queries, embeddings)
+    )
+    rankings = {method: {} for method in outputs}
+    total_pool_size = 0
+    label = "Retrieving queries"
+    report_progress(label, 0, len(queries), every=100)
+    with ExitStack() as stack:
+        streams = {
+            method: stack.enter_context(atomic_output(dest / "topk_candidates.jsonl", encoding="utf-8"))
+            for method, (dest, _) in outputs.items()
+        }
+        for completed, (pool, scores_by_method) in enumerate(score_pools(pools, queries, embeddings), 1):
+            total_pool_size += len(pool.page_ids)
+            for method, scores in scores_by_method.items():
+                order = rank(scores, pool.page_ids, args.topk)
+                rankings[method][pool.query["qid"]] = pool.page_ids[order].tolist()
+                record = candidate_record(pool, scores, order, page_metadata=page_metadata)
+                streams[method].write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
+            report_progress(label, completed, len(queries), every=100)
+
+    metadata = {
+        "dataset": dataset_folder(args).as_posix(),
+        "search_scope": "benchmark_corpus" if vidore else "document",
+        "candidate_pool": {"method": "union", "image_topk": args.image_topk, "text_topk": args.text_topk,
+                           "mean_size": total_pool_size / len(queries)},
+        "topk": args.topk,
+        "embedding_model": args.embedding_model_name,
+        "text_embedding_model": args.text_embedding_model_name or args.embedding_model_name,
+    }
+    for method, (dest, extra) in outputs.items():
+        path = results_dir(args, dest) / metrics_filename
+        write_json(path, {**metadata, **extra, **evaluate(queries, rankings[method])})
+        print(f"Saved {method} metrics to {path}", flush=True)
+
+
+def retrieval_parser(description):
+    cli = parser(description, page_retrieval=True)
+    encoder_options(cli)
+    cli.add_argument("--embeddings", type=Path, help="Embedding .npz file for both retrieval modalities")
+    cli.add_argument("--allow-moved-archive", action="store_true", help="Allow the saved dataset path to differ")
+    cli.add_argument("--topk", type=positive_int, default=10, help="Number of final pages to return (default: 10)")
+    cli.add_argument("--image-topk", type=positive_int, default=20, help="Image candidates before union (default: 20)")
+    cli.add_argument("--text-topk", type=positive_int, default=20, help="Text candidates before union (default: 20)")
+    return cli
+
+
+def run_cli(cli, run, argv):
+    args = cli.parse_args(argv)
+    try:
+        run(args)
+    except (BadZipFile, EOFError) as error:
+        cli.error(f"Cannot read embeddings from {embeddings_path(args)}: {error}")
+    except (OSError, ValueError) as error:
+        cli.error(str(error))

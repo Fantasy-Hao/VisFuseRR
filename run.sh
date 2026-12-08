@@ -5,56 +5,146 @@ cd "$(dirname "$0")"
 usage() {
   cat <<'HELP'
 
-# 编码
+CUDA_VISIBLE_DEVICES=0 bash run.sh serve-generation
+CUDA_VISIBLE_DEVICES=0 bash run.sh serve-ocr
+
+# 1. 页面摘要
+bash run.sh prepare --dataset-name mmdocir --stage summary
+bash run.sh prepare --dataset-name docscope --split test --stage summary
+bash run.sh prepare --dataset-name longdocurl --stage summary
+bash run.sh prepare --dataset-name vidore_v3 --stage summary
+
+# 2. 本地 OCR
+source .venv/ocr/bin/activate
+bash run.sh prepare --dataset-name mmdocir --stage ocr
+bash run.sh prepare --dataset-name docscope --split test --stage ocr
+bash run.sh prepare --dataset-name longdocurl --stage ocr
+bash run.sh prepare --dataset-name vidore_v3 --stage ocr
+
+# 3. 编码
+# Qwen / Qwen
 bash run.sh encode --dataset-name mmdocir \
-  --embedding-model-name Qwen3-VL-Embedding-8B
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
 bash run.sh encode --dataset-name docscope --split test \
-  --embedding-model-name Qwen3-VL-Embedding-8B
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
 bash run.sh encode --dataset-name longdocurl \
-  --embedding-model-name Qwen3-VL-Embedding-8B
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh encode --dataset-name vidore_v3 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+# Jina / Jina
+bash run.sh encode --dataset-name mmdocir \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh encode --dataset-name docscope --split test \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh encode --dataset-name longdocurl \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh encode --dataset-name vidore_v3 \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+# Qwen / Jina
+bash run.sh encode --dataset-name mmdocir \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh encode --dataset-name docscope --split test \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh encode --dataset-name longdocurl \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh encode --dataset-name vidore_v3 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+# Jina / Qwen
+bash run.sh encode --dataset-name mmdocir \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh encode --dataset-name docscope --split test \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh encode --dataset-name longdocurl \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh encode --dataset-name vidore_v3 \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
 
-# 固定权重检索
+# 4. GQR 检索
+# Qwen / Qwen
 bash run.sh retrieve --dataset-name mmdocir \
-  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --alpha 0.60 --topk 50
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
 bash run.sh retrieve --dataset-name docscope --split test \
-  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --alpha 0.60 --topk 50
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
 bash run.sh retrieve --dataset-name longdocurl \
-  --embedding-model-name Qwen3-VL-Embedding-8B --fusion sigmoid-zscore --alpha 0.60 --topk 50
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve --dataset-name vidore_v3 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+# Jina / Jina
+bash run.sh retrieve --dataset-name mmdocir \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve --dataset-name docscope --split test \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve --dataset-name longdocurl \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve --dataset-name vidore_v3 \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+# Qwen / Jina
+bash run.sh retrieve --dataset-name mmdocir \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve --dataset-name docscope --split test \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve --dataset-name longdocurl \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve --dataset-name vidore_v3 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+# Jina / Qwen
+bash run.sh retrieve --dataset-name mmdocir \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve --dataset-name docscope --split test \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve --dataset-name longdocurl \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve --dataset-name vidore_v3 \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
 
-# 六组检索对照
-bash run.sh retrieve-ablation --dataset-name mmdocir --topk 50
-bash run.sh retrieve-ablation --dataset-name docscope --split test --topk 50
-bash run.sh retrieve-ablation --dataset-name longdocurl --topk 50
+# 5. 融合对照
+# Qwen / Qwen
+bash run.sh retrieve-fusion --dataset-name mmdocir \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve-fusion --dataset-name docscope --split test \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve-fusion --dataset-name longdocurl \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve-fusion --dataset-name vidore_v3 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name Qwen3-VL-Embedding-8B
+# Jina / Jina
+bash run.sh retrieve-fusion --dataset-name mmdocir \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve-fusion --dataset-name docscope --split test \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve-fusion --dataset-name longdocurl \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve-fusion --dataset-name vidore_v3 \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name jina-embeddings-v4
+# Qwen / Jina
+bash run.sh retrieve-fusion --dataset-name mmdocir \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve-fusion --dataset-name docscope --split test \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve-fusion --dataset-name longdocurl \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+bash run.sh retrieve-fusion --dataset-name vidore_v3 \
+  --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
+# Jina / Qwen
+bash run.sh retrieve-fusion --dataset-name mmdocir \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve-fusion --dataset-name docscope --split test \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve-fusion --dataset-name longdocurl \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
+bash run.sh retrieve-fusion --dataset-name vidore_v3 \
+  --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
 
-# 重排
-# Pointwise 推理
-bash run.sh pointwise --dataset-name mmdocir --topk 10 \
-  --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
-bash run.sh pointwise --dataset-name docscope --split test --topk 10 \
-  --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
-bash run.sh pointwise --dataset-name longdocurl --topk 10 \
-  --embedding-model-name Qwen3-VL-Embedding-8B --reranker-model-name Qwen3-VL-Reranker-8B
-
-# Pointwise 指标
-bash run.sh rerank pointwise --dataset-name mmdocir
-bash run.sh rerank pointwise --dataset-name docscope --split test
-bash run.sh rerank pointwise --dataset-name longdocurl
-
-# Listwise 推理
-CUDA_VISIBLE_DEVICES=0 bash run.sh serve
-bash run.sh listwise --dataset-name mmdocir --topk 10 \
-  --embedding-model-name Qwen3-VL-Embedding-8B
-bash run.sh listwise --dataset-name docscope --split test --topk 10 \
-  --embedding-model-name Qwen3-VL-Embedding-8B
-bash run.sh listwise --dataset-name longdocurl --topk 10 \
-  --embedding-model-name Qwen3-VL-Embedding-8B
-
-# Listwise 指标
-bash run.sh rerank listwise --dataset-name mmdocir
-bash run.sh rerank listwise --dataset-name docscope --split test
-bash run.sh rerank listwise --dataset-name longdocurl
+bash run.sh retrieve-fusion --dataset-name mmdocir --methods rrf softmax
 
 HELP
+}
+
+run_retriever() {
+  local module="$1" separator
+  shift
+  separator="$(python -c 'import os; print(os.pathsep)')"
+  PYTHONPATH="code${PYTHONPATH:+$separator$PYTHONPATH}" exec python -m "retriever.$module" "$@"
 }
 
 command="${1:-help}"
@@ -62,12 +152,12 @@ if (( $# > 0 )); then
   shift
 fi
 case "$command" in
-  encode)    exec bash code/retriever/run_encode.sh "$@" ;;
-  retrieve)  exec bash code/retriever/run_retrieve.sh "$@" ;;
-  retrieve-ablation|retrieve-query)
-    export PYTHONPATH="$PWD/code${PYTHONPATH:+:$PYTHONPATH}"
-    exec python -m retriever.search_query "$@"
-    ;;
+  prepare)    run_retriever prepare "$@" ;;
+  encode)     run_retriever encode "$@" ;;
+  retrieve|retrieve-dense-gqr|retrieve-gqr) run_retriever retrieve_gqr "$@" ;;
+  retrieve-fusion) run_retriever retrieve_fuse "$@" ;;
+  serve-generation) exec bash server.sh "$@" ;;
+  serve-ocr) exec bash server_ocr.sh "$@" ;;
   pointwise) exec bash code/reranker/run_pointwise.sh "$@" ;;
   serve)     exec bash code/reranker/run_listwise.sh serve "$@" ;;
   listwise)  exec bash code/reranker/run_listwise.sh "$@" ;;

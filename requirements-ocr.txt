@@ -1,0 +1,7 @@
+numpy==2.3.2
+pyarrow==23.0.1
+Pillow==11.3.0
+PyMuPDF==1.28.2
+httpx==0.28.1
+paddlepaddle-gpu==3.2.1
+paddleocr[doc-parser]==3.8.0

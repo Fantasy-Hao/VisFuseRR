@@ -7,5 +7,6 @@ data/
 output/
 results/
 model/
+temp/
 ms-swift
 ms-swift.zip
