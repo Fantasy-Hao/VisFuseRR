@@ -9,8 +9,8 @@ from time import sleep
 
 from common.files import exclusive_output, read_record, write_json
 from common.pages import (
-    OCR_MODEL, SUMMARY_MODEL, cached_text, jpeg_data_url, open_rgb,
-    ordered_page_images, same_settings, selected_pages,
+    OCR_MODEL, SUMMARY_MODEL, cached_text, corpus_pages, jpeg_data_url, open_rgb,
+    ordered_page_images, same_settings,
 )
 from common.paths import ROOT, dataset_folder, prepared_dir
 from common.runtime import loopback_endpoint, load_env_file, positive_int, report_progress
@@ -454,13 +454,10 @@ def prepare(args):
     queries, _ = dataset.load(args.limit)
     if not queries:
         raise ValueError("No queries selected for preparation")
-    ids = selected_pages(dataset, queries)
+    ids = corpus_pages(args, dataset, queries)
     directory = prepared_dir(args)
     if args.stage in ("summary", "both"):
-        summary_ids = ids
-        if args.dataset_name == "docscope" and args.split == "all" and args.limit is None:
-            summary_ids = [*ids, *dataset.include_remaining_documents()]
-        prepare_stage(args, dataset, summary_ids, directory, "summary")
+        prepare_stage(args, dataset, ids, directory, "summary")
     if args.stage in ("ocr", "both"):
         prepare_stage(args, dataset, ids, directory, "ocr")
     print(f"Prepared page cache: {directory}", flush=True)

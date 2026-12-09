@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from common.pages import TEXT_STAGES, load_page_text, open_rgb, ordered_page_images, selected_pages
+from common.pages import TEXT_STAGES, corpus_pages, load_page_text, open_rgb, ordered_page_images
 from common.paths import DEFAULT_TEXT_MODE, ROOT, dataset_folder, text_mode
 from common.runtime import IMAGE_SIZE, local_device, local_options, report_progress
 from dataset import dataset_from_args, parser
@@ -168,7 +168,7 @@ def encode(args):
     queries, _ = dataset.load(args.limit)
     if not queries:
         raise ValueError("No queries selected for encoding")
-    pages = load_page_text(args, selected_pages(dataset, queries), mode=mode)
+    pages = load_page_text(args, corpus_pages(args, dataset, queries), mode=mode)
     visual_name = args.embedding_model_name
     text_name = args.text_embedding_model_name or visual_name
     visual_path = args.embedding_model or ROOT / "model" / visual_name

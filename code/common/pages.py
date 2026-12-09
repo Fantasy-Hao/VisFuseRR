@@ -75,6 +75,14 @@ def selected_pages(dataset, queries):
     return sorted({uid for group in group_candidates(queries) for uid in dataset.candidate_ids(group[0])})
 
 
+def corpus_pages(args, dataset, queries):
+    ids = selected_pages(dataset, queries)
+    remaining = getattr(dataset, "include_remaining_documents", None)
+    if remaining is not None and args.dataset_name == "docscope" and args.split == "all" and args.limit is None:
+        ids = sorted([*ids, *remaining()])
+    return ids
+
+
 def selected_pdf_pages(documents, ids):
     """Yield the selected IDs grouped by document in global page order."""
     pending = set(ids)

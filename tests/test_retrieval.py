@@ -4,11 +4,12 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 
 from common.files import write_json
-from common.pages import OCR_MODEL, SUMMARY_MODEL, candidate_span, load_page_text
+from common.pages import OCR_MODEL, SUMMARY_MODEL, candidate_span, corpus_pages, load_page_text
 from dataset import parser
 from retriever.embeddings import archive_path, load_embeddings, save_embeddings
 from retriever.encode import embedding_text, encoder_options
@@ -17,6 +18,23 @@ from retriever.search import candidate_pool, score_queries
 
 
 class RetrievalTests(unittest.TestCase):
+    def test_corpus_pages_include_documents_without_answerable_queries(self):
+        remaining = Mock(return_value=range(9, 12))
+        dataset = SimpleNamespace(candidate_ids=candidate_span, include_remaining_documents=remaining)
+        queries = [{"qid": 0, "cand_span": [7, 8]}]
+
+        args = parser("test").parse_args(["--dataset-name", "docscope", "--split", "all"])
+        self.assertEqual(corpus_pages(args, dataset, queries), [7, 8, 9, 10, 11])
+        remaining.assert_called_once()
+
+        args.limit = 3
+        args.split = "test"
+        self.assertEqual(corpus_pages(args, dataset, queries), [7, 8])
+        self.assertEqual(
+            corpus_pages(parser("test").parse_args([]), SimpleNamespace(candidate_ids=candidate_span), queries),
+            [7, 8],
+        )
+
     def test_single_source_loads_without_the_other_cache(self):
         cases = (
             ("vlm", "summary", SUMMARY_MODEL, "Summary", "Summary", None, "Summary"),
