@@ -1,14 +1,18 @@
 """Shared helpers for dataset adapters, retrieval and reranking."""
 
 import argparse
+import base64
+import errno
 import json
+import os
 from collections import deque
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from io import BytesIO
 from itertools import groupby, islice
 from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -46,6 +50,27 @@ def open_rgb(binary):
         return image.convert("RGB")
 
 
+def jpeg_data_url(binary, *, quality, max_side=None):
+    with open_rgb(binary) as image, BytesIO() as stream:
+        if max_side is not None:
+            image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        image.save(stream, format="JPEG", quality=quality)
+        return "data:image/jpeg;base64," + base64.b64encode(stream.getvalue()).decode("ascii")
+
+
+def loopback_endpoint(value, *, allow_localhost=False, require_port=True):
+    url = urlsplit(value)
+    hosts = {"127.0.0.1", "::1", "localhost"} if allow_localhost else {"127.0.0.1", "::1"}
+    port = url.port
+    if (
+        url.scheme != "http" or url.hostname not in hosts
+        or url.username is not None or url.query or url.fragment
+        or url.path.rstrip("/") != "/v1" or port == 0 or (require_port and port is None)
+    ):
+        raise ValueError("Expected a loopback OpenAI endpoint such as http://127.0.0.1:8000/v1")
+    return value.rstrip("/")
+
+
 def normalize_box(box, page_size):
     if (
         not isinstance(box, (list, tuple)) or len(box) != 4
@@ -63,6 +88,14 @@ def normalize_box(box, page_size):
     return None
 
 
+def is_normalized_box(box):
+    return (
+        isinstance(box, list) and len(box) == 4
+        and all(type(value) is int and 0 <= value <= 1000 for value in box)
+        and box[0] < box[2] and box[1] < box[3]
+    )
+
+
 def candidate_span(query):
     start, end = query["cand_span"]
     return range(start, end + 1)
@@ -76,42 +109,94 @@ def group_candidates(queries):
         yield list(group)
 
 
-def rerank_document_inputs(images, queries, rankings):
-    """Read each selected page once, retaining the images of one document at a time."""
-    source = images({uid for ids in rankings.values() for uid in ids})
-    for group in group_candidates(queries):
-        ids = {uid for query in group for uid in rankings[query["qid"]]}
-        by_id = dict(islice(source, len(ids)))
-        if by_id.keys() != ids:
-            raise ValueError(f"Candidate images do not match the pages for document span {group[0]['cand_span']}")
-        for query in group:
-            yield query, [by_id[uid] for uid in rankings[query["qid"]]]
+def selected_pdf_pages(documents, ids):
+    """Yield the selected IDs grouped by document in global page order."""
+    pending = set(ids)
+    for doc_id, (start, end) in documents.items():
+        if not pending:
+            break
+        selected = pending.intersection(range(start, end))
+        if selected:
+            pending.difference_update(selected)
+            yield doc_id, start, end, sorted(selected)
+    if pending:
+        raise IndexError(f"Image page {min(pending)} is outside the loaded PDF documents")
+
+
+def render_pages(document, start, ids):
+    for uid in ids:
+        image = document[uid - start].get_pixmap(dpi=RENDER_DPI, alpha=False, annots=False)
+        yield uid, image.tobytes("jpeg", jpg_quality=90)
+
+
+def ordered_page_images(dataset, page_ids):
+    """Pair the exact requested IDs with their images in the adapter's page order."""
+    page_ids = tuple(page_ids)
+    with closing(dataset.images(page_ids)) as source:
+        for expected, (actual, binary) in zip(page_ids, source, strict=True):
+            if actual != expected:
+                raise ValueError(f"Expected image for page {expected}, received page {actual}")
+            yield expected, binary
+
+
+def iter_jsonl(path):
+    with path.open(encoding="utf-8-sig") as stream:
+        for number, line in enumerate(stream, 1):
+            if line.strip():
+                try:
+                    yield json.loads(line)
+                except json.JSONDecodeError as error:
+                    raise ValueError(f"Invalid JSON at {path}:{number}: {error.msg}") from error
 
 
 def read_jsonl(path):
-    with path.open(encoding="utf-8-sig") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
+    return list(iter_jsonl(path))
 
 
 @contextmanager
 def atomic_output(path, mode="w", **kwargs):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode=mode, dir=path.parent, delete=False, **kwargs) as stream:
-        pending = Path(stream.name)
-        try:
+    stream = NamedTemporaryFile(mode=mode, dir=path.parent, delete=False, **kwargs)
+    pending = Path(stream.name)
+    try:
+        with stream:
             yield stream
-            stream.close()
-            pending.replace(path)
-        finally:
-            stream.close()
-            pending.unlink(missing_ok=True)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+@contextmanager
+def exclusive_output(path):
+    """Keep the same lock file across runs so waiting processes share one inode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise RuntimeError(f"Another process is already writing to {path.parent}") from error
+            raise
+        yield
+
+
+def write_json_line(stream, row):
+    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
 
 
 def write_json(path, value, *, jsonl=False):
     with atomic_output(path, encoding="utf-8") as stream:
         if jsonl:
             for row in value:
-                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                write_json_line(stream, row)
         else:
             json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")

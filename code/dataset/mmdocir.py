@@ -2,7 +2,7 @@
 
 import pyarrow.parquet as pq
 
-from utils import candidate_span, normalize_box, read_jsonl
+from utils import candidate_span, iter_jsonl, normalize_box
 
 
 class MMDocIR:
@@ -23,7 +23,7 @@ class MMDocIR:
         if include_layouts:
             layouts = pq.read_table(self.layouts_path, columns=["doc_name", "page_id", "bbox", "page_size"])
         queries = []
-        for doc in read_jsonl(self.annotations):
+        for doc in iter_jsonl(self.annotations):
             start, end = doc["page_indices"]
             rows = pages[start:end + 1]
             name = doc["doc_name"]
@@ -37,7 +37,10 @@ class MMDocIR:
             if layouts is not None:
                 layout_boxes = self.document_layouts(doc, layouts)
             for item in doc["questions"]:
-                gt = sorted({local_to_global[int(page)] for page in item["page_id"]})
+                try:
+                    gt = sorted({local_to_global[int(page)] for page in item["page_id"]})
+                except KeyError as error:
+                    raise ValueError(f"Unknown annotated page {error.args[0]} in {name}") from error
                 if not gt:
                     raise ValueError(f"Query has no ground-truth page: {name}")
                 content_type = item.get("type")

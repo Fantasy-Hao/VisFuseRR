@@ -1,3 +1,6 @@
+"""Encode page images, prepared text and queries in batches."""
+
+from contextlib import closing
 from hashlib import sha256
 from itertools import islice
 from pathlib import Path
@@ -6,10 +9,10 @@ import numpy as np
 
 from dataset import dataset_from_args, parser
 from utils import (
-    ROOT, dataset_folder, embeddings_path, local_options, open_rgb, report_progress,
+    ROOT, dataset_folder, local_options, open_rgb, ordered_page_images, report_progress,
 )
 
-from .embeddings import save_embeddings
+from .embeddings import archive_path, save_embeddings
 from .model import EMBEDDERS, encoder_options
 from .prepare import page_text, prepared_dir, selected_pages
 
@@ -40,18 +43,15 @@ def encode_items(model, items, batch_size, role, label, count):
 
 
 def image_inputs(dataset, page_ids, hashes):
-    for expected, (uid, binary) in zip(page_ids, dataset.images(page_ids), strict=True):
-        if expected != uid:
-            raise ValueError(f"Expected image for page {expected}, received page {uid}")
-        if sha256(binary).hexdigest() != hashes[uid]:
-            raise ValueError(f"Prepared text for page {uid} belongs to a different image. Rebuild the page cache.")
-        yield {"type": "image", "image": open_rgb(binary)}
+    with closing(ordered_page_images(dataset, page_ids)) as images:
+        for uid, binary in images:
+            if sha256(binary).hexdigest() != hashes[uid]:
+                raise ValueError(f"Prepared text for page {uid} belongs to a different image. Rebuild the page cache.")
+            yield {"type": "image", "image": open_rgb(binary)}
 
 
 def encode(args):
-    path = embeddings_path(args)
-    if path.is_dir() or path.suffix.lower() != ".npz":
-        raise ValueError("Pass an output .npz file to --embeddings.")
+    path = archive_path(args)
     print(f"Loading {dataset_folder(args)} queries and page text", flush=True)
     dataset = dataset_from_args(args)
     queries, _ = dataset.load(args.limit)
@@ -71,9 +71,8 @@ def encode(args):
     print(f"Loading visual encoder {visual_name}", flush=True)
     embedder = EMBEDDERS[visual_name](visual_path, args.device)
     visual_queries = encode_queries(embedder, "Visual queries")
-    image_vectors = encode_items(
-        embedder, image_inputs(dataset, page_ids, hashes), args.batch_size, "image", "Page images", len(page_ids),
-    )
+    with closing(image_inputs(dataset, page_ids, hashes)) as images:
+        image_vectors = encode_items(embedder, images, args.batch_size, "image", "Page images", len(page_ids))
     if text_name != visual_name or text_path.resolve() != visual_path.resolve():
         del embedder
         print(f"Loading text encoder {text_name}", flush=True)
@@ -90,7 +89,7 @@ def encode(args):
 
 
 def main(argv=None):
-    cli = parser("Encode queries, prepared page text and page images in dense mode", page_retrieval=True)
+    cli = parser("Encode queries, prepared page text and page images in dense mode")
     encoder_options(cli)
     cli.add_argument("--embedding-model", type=Path, help="Override the local model directory")
     cli.add_argument("--text-embedding-model", type=Path, help="Override the local text encoder directory")

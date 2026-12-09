@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export PYTHONPATH="$PWD/code${PYTHONPATH:+:$PYTHONPATH}"
-
 if [[ "${1:-}" != serve ]]; then
-  exec python -m reranker.listwise "$@"
+  exec bash run.sh listwise "$@"
 fi
 shift
 

@@ -79,7 +79,7 @@ class JinaEmbeddingsV4:
             vectors = self.model.encode_image([item["image"] for item in items], **options)
         else:
             vectors = self.model.encode_text(
-                [item["text"] for item in items], prompt_name=role, max_length=8192, **options,
+                [item["text"] for item in items], prompt_name=role, max_length=MAX_LENGTH, **options,
             )
         if not isinstance(vectors, self.torch.Tensor):
             vectors = self.torch.stack(vectors)

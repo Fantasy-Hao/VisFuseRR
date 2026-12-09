@@ -2,31 +2,47 @@
 
 页面检索流程为原始页面图像、Qwen4 页面摘要、PaddleOCR 页面 Markdown、图文双路 dense 编码和 Dense GQR。MMDocIR、DocScope、LongDocURL 搜索问题所属文档。ViDoRe V3 搜索每条查询所在子集的完整页面语料，允许跨 PDF 命中。
 
-源码入口见[检索代码结构](#检索代码结构)，运行步骤见[准备、编码和检索](#准备编码和检索)。
+源码入口见[检索代码结构](#检索代码结构)，方法说明见[检索与重排方法](#检索与重排方法)，运行步骤见[准备、编码和检索](#准备编码和检索)。
 
 ## 检索代码结构
 
 | 文件 | 职责与产物 |
 |---|---|
-| `run.sh` | 项目命令入口。`bash run.sh --help` 列出四套数据和四种编码器组合的完整命令。 |
+| `run.sh` | 项目命令入口。`bash run.sh --help` 列出阶段、数据选择和四种编码器组合。 |
 | `server.sh`、`server_ocr.sh` | 启动本地摘要服务和可选的 OCR 识别服务。 |
 | `code/dataset/__init__.py` | 定义通用数据集参数，并按数据集名称构造适配器。 |
 | `code/dataset/mmdocir.py` | 读取问题和 Parquet 页面图像，把标注页码映射到文档内候选页。 |
 | `code/dataset/docscope.py` | 按 split 加载可回答问题，渲染所属 PDF 的页面并映射证据页。 |
 | `code/dataset/longdocurl.py` | 读取带证据页的问题，按需解包 PDF，渲染文档内候选页。 |
 | `code/dataset/vidore_v3.py` | 读取各子集的页面、查询和分级 qrels，每条查询搜索所在子集的全量页面。 |
-| `code/retriever/prepare.py` | 从页面图像生成 Qwen4 摘要与 PaddleOCR Markdown，按页面哈希缓存和复用。 |
+| `code/retriever/prepare.py` | 生成 Qwen4 摘要与 PaddleOCR Markdown，按页面哈希复用缓存，校验并合并页面文本。 |
 | `code/retriever/model.py` | 封装 Qwen 和 Jina 的本地 dense 编码接口，输出归一化的单向量。 |
-| `code/retriever/encode.py` | 分批编码两份查询、页面图像和页面文本，调用归档模块写入向量。 |
-| `code/retriever/embeddings.py` | 集中读写 `embeddings.npz`，核对模型、文本来源、查询标识、页面 ID 和向量维度。 |
+| `code/retriever/encode.py` | 分批编码两路查询、页面图像和合并后的页面文本。 |
+| `code/retriever/embeddings.py` | 读写 `embeddings.npz`，校验数据选择、查询 ID、页面 ID 和每路向量维度。 |
 | `code/retriever/retrieve.py` | 读取归档，两路独立算分并各取 Top-K，再求候选并集。接收各方法的候选得分，统一处理排序、写出和评估。 |
 | `code/retriever/retrieve_gqr.py` | 用两路概率构建固定共识，在候选池内精修视觉查询，返回精修后的视觉分数。 |
 | `code/retriever/retrieve_fuse.py` | 计算五种融合对照的候选分数，保留各方法的归一化范围和缺失值定义。 |
 | `code/retriever/metrics.py` | 计算逐查询指标、Micro、Macro 和分组统计。 |
 | `code/retriever/__init__.py`、`code/retriever/run_encode.sh` | Python 包入口和旧编码脚本的兼容入口。 |
-| `code/utils.py` | 提供检索和重排共用的路径、页面分组、原子写入等基础工具。 |
+| `code/reranker/pipeline.py` | 读取候选并验证查询和页 ID，组织页面输入，保存包含原检索顺序的重排结果。 |
+| `code/reranker/pointwise.py`、`code/reranker/model.py` | 用本地 Qwen 或 Jina 模型逐页打分。 |
+| `code/reranker/listwise.py`、`code/reranker/listwise_model.py` | 组装整组候选并请求本地 vLLM，解析模型名次和证据框。 |
+| `code/reranker/checkpoint.py` | 追加保存 Listwise 请求结果，复用内容相同的成功请求。 |
+| `code/reranker/evaluate.py`、`code/reranker/metrics.py` | 从保存的推理产物重建排序，评估重排前后的检索指标及证据定位。 |
+| `code/utils.py` | 提供路径、页面分组、PDF 页面渲染和原子写入等共享工具。 |
+| `sync.ps1` | 在 Windows 将研究服务器的评估结果下载到本地 `results/`。 |
 
 检索执行链路是 **数据集 → 页面准备 → 双路编码归档 → 双路召回与候选并集 → GQR 或融合打分 → 排序及评估**。候选 JSONL 写入 `output/`，评估 JSON 写入 `results/`。核查新排序方法时，可从 `retrieve_gqr.py` 或 `retrieve_fuse.py` 的 `score_pools` 追踪其得分，再到 `retrieve.py` 查看共同的排序与写出过程。
+
+## 检索与重排方法
+
+1. **确定搜索范围。** 数据适配器为问题和页面分配内部 ID，把标注映射到这些 ID。MMDocIR、DocScope、LongDocURL 的搜索范围是问题所属文档，ViDoRe V3 的范围是问题所在子集的全部页面，可跨 PDF 命中。
+2. **独立召回图文候选。** 同一个问题分别进入两路编码器。视觉路用问题向量与原图向量算点积，文本路用另一份问题向量与摘要加 OCR 的页面向量算点积。两路各取 Top-K 后按页 ID 求并集，因此靠图像或靠文本召回的页面都有机会进入最终排序。
+3. **重算候选分数。** Dense GQR 把并集内两路分数转成概率，并取平均作为固定目标。随后以原始视觉查询为锚点，在单位球面上调整视觉查询向量，使候选上的视觉分布向共同目标靠拢。最终排名取精修查询与页面图像向量的点积。五种融合对照直接组合两路名次或归一化分数，使用相同候选池。
+4. **重排与定位。** Pointwise 把问题与每张候选图分别送入模型，评估时按分数排序，同分沿用原检索顺序。Listwise 一次发送完整候选列表，每页同时附带数据集 OCR 或 PDF 文本及页面图像，由模型给出排名和证据框。两种方法均在原候选集合内调整顺序。Listwise 当前支持 MMDocIR、DocScope 和 LongDocURL。
+5. **评估收益。** 排序指标在 1、3、5、10 四个截断位置统计。Micro 对查询等权平均，Macro 先求每组均值再对各组等权平均。证据定位对比预测框及标注框的 IoU，端到端指标同时计入证据页漏召回。
+
+例如，视觉路召回第 2、7 页，文本路召回第 7、9 页。并集为第 2、7、9 页，三页在池内都保有两路原始分数。GQR 用两路分数共同调整视觉查询，因此第 9 页也可凭精修后的视觉得分排在前面。同一候选池可交给 RRF 等融合方法，比较排序公式如何影响出榜。
 
 ## 数据与模型
 
@@ -48,7 +64,18 @@ ViDoRe V3 默认处理本地发现的所有子集和语言。每个子集保留�
 
 ## 服务与依赖
 
-在 Linux 服务器的项目根目录使用 Python 3.11 运行。编码检索环境使用 PyTorch CUDA 12.8，OCR 环境使用 PaddlePaddle CUDA 12.6，两套 wheel 依赖不同版本的 NVIDIA 库。按 `bash run.sh --help` 的环境安装段分别创建 `.venv/retrieval` 和 `.venv/ocr`。vLLM 服务使用各模型官方推荐的环境，并从 `model/` 读取本地权重。[PyTorch 安装](https://pytorch.org/get-started/previous-versions/) · [PaddlePaddle CUDA 12.6 软件源](https://www.paddlepaddle.org.cn/packages/stable/cu126/paddlepaddle-gpu/)
+在 Linux 服务器的项目根目录使用 Python 3.11 运行。编码检索环境使用 PyTorch CUDA 12.8，OCR 环境使用 PaddlePaddle CUDA 12.6，两套 wheel 依赖不同版本的 NVIDIA 库。vLLM 服务使用各模型官方推荐的环境，并从 `model/` 读取本地权重。[PyTorch 安装](https://pytorch.org/get-started/previous-versions/) · [PaddlePaddle CUDA 12.6 软件源](https://www.paddlepaddle.org.cn/packages/stable/cu126/paddlepaddle-gpu/)
+
+```bash
+python3.11 -m venv .venv/retrieval
+.venv/retrieval/bin/python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+.venv/retrieval/bin/python -m pip install -r requirements.txt
+
+python3.11 -m venv .venv/ocr
+.venv/ocr/bin/python -m pip install paddlepaddle-gpu==3.2.1 \
+  --index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
+.venv/ocr/bin/python -m pip install -r requirements-ocr.txt
+```
 
 单 GPU 可以分阶段使用。先启动 Qwen4，生成所需数据的摘要后停止服务，再运行 PaddleOCR。OCR 完成后回到检索环境做编码和检索。
 
@@ -63,7 +90,7 @@ OCR 默认用 `PaddleOCRVL(pipeline_version="v1.8")` 直接执行，使用官方
 
 ## 准备、编码和检索
 
-每条查询作为文本分别进入视觉路和文本路编码。视觉路编码原始页面图像，文本路编码页面摘要与 OCR 文本。`--embedding-model-name` 选择视觉路，`--text-embedding-model-name` 选择文本路。省略后者时，两路使用同一个模型实例并分别执行查询编码。`bash run.sh --help` 列出 Qwen/Qwen、Jina/Jina、Qwen/Jina 和 Jina/Qwen 四种组合，按视觉路在前的顺序书写。
+`--embedding-model-name` 选择视觉路，`--text-embedding-model-name` 选择文本路。省略后者时，两路使用同一个模型实例并分别执行查询编码。`bash run.sh --help` 列出 Qwen/Qwen、Jina/Jina、Qwen/Jina 和 Jina/Qwen 四种组合，按视觉路在前的顺序书写。
 
 ```bash
 # 启动 Qwen4 服务后，在 `.venv/retrieval` 环境生成摘要
@@ -116,6 +143,17 @@ bash run.sh retrieve-fusion --dataset-name vidore_v3
 
 每种方法将排序写入 `output/retriever/<数据集>/<编码器组合>/retrieval_fusion/<方法>/topk_candidates.jsonl`，将全部 28 项指标及 Micro、Macro、分组和逐查询结果写入 `results/retriever/<数据集>/<编码器组合>/retrieval_fusion/<方法>/metrics_fusion.json`。若编码使用了自定义模型组合、ViDoRe 子集或语言，运行对照时传入相同选择。
 
+## Pointwise 重排
+
+先为同一数据和查询范围生成检索候选，再分别运行推理和评估。Pointwise 支持 Qwen3-VL-Reranker-8B 和 jina-reranker-m0。它可以按批处理多个页面，每页得到独立分数。Qwen 使用 `yes` 与 `no` 的 logit 差计算相关性分数，Jina 使用其本地模型的图像文档打分接口。
+
+```bash
+bash run.sh pointwise --dataset-name mmdocir --limit 3 --output output/smoke
+bash run.sh rerank pointwise --dataset-name mmdocir --output output/smoke
+```
+
+以上命令读取 `output/smoke` 下同一查询范围的 Dense GQR 结果。可用 `--candidates` 指定其他候选 JSONL。使用混合编码器或切换重排模型时，在推理和评估两步传入相同的模型选择。
+
 ## 本地 Listwise 重排
 
 在 Linux 服务器上准备完整的 `Qwen/Qwen3.8-27B-FP8` 权重，放在 `model/Qwen3.8-27B-FP8/`。若权重放在项目根目录的 `Qwen3.8-27B-FP8/`，脚本也会识别。下面以支持 CUDA 13.0 的 NVIDIA 驱动为例。[官方 FP8 权重](https://huggingface.co/Qwen/Qwen3.8-27B-FP8) · [vLLM GPU 安装文档](https://docs.vllm.ai/en/v0.34.0/getting_started/installation/gpu/) · [Qwen3.8-27B 部署文档](https://recipes.vllm.ai/Qwen/Qwen3.8-27B)
@@ -127,7 +165,7 @@ vllm download-kernels
 CUDA_VISIBLE_DEVICES=0 bash run.sh serve
 ```
 
-服务脚本按单张 RTX PRO 6000 96 GB 配置。vLLM 从检查点识别 FP8 量化，计算 dtype 为 BF16。上下文上限为 131,072 token，默认 2 条并发，每条最多 10 张图，显存利用率为 0.90。可用 `QWEN38_MODEL_DIR` 和 `QWEN38_PORT` 指定路径和端口。
+服务脚本按单张 RTX PRO 6000 96 GB 配置。vLLM 从检查点识别 FP8 量化，计算 dtype 为 BF16。上下文上限为 131,072 token，默认 2 条并发，每条最多 10 张图，显存利用率为 0.95。可用 `QWEN38_MODEL_DIR` 和 `QWEN38_PORT` 指定路径和端口。
 
 服务就绪后，在另一个终端用已有检索产物运行推理。以下命令需要先用 Dense GQR 生成覆盖同一查询范围的候选。
 
@@ -143,6 +181,8 @@ bash run.sh rerank listwise --dataset-name mmdocir --output output/listwise-loca
 每条结果记录 `finish_reason`、`usage`、请求耗时和排序是否修补。达到生成上限的结果回退到原检索序。排序指标包含回退结果，`metrics_rerank.json` 的 `run` 字段单独统计实际完成重排、回退和排序修补的查询数量。模型加载和上下文限制由 vLLM 处理。
 
 Listwise 将成功和回退结果增量写入重排输出目录下的 `checkpoint.jsonl`，每行是一个 UTF-8 JSON 结果。写入批大小是 `2 × --workers`，默认 2 路推理、每 4 条落盘，正常结束或按 Ctrl+C 中断时会写出已收集的余量。进度分别显示成功、回退、复用和已落盘条数。HTTP 失败会记录状态码和服务端错误消息。
+
+同一 Listwise 输出目录同一时间由一个进程写入。并行实验可分别指定 `--output`。
 
 使用相同的 `--output`、输入和推理参数重跑即可从 `checkpoint.jsonl` 续跑。程序会报告读取的成功记录数，发现未写完的末行时会移除该行，并重试失败或未完成的查询。JSONL 中保留历史回退记录。全部处理完后会生成每个查询一行、按 `qid` 排序的 `rerank_scores.jsonl`。更换后端权重或需要全新实验时，使用新的 `--output`，并通过 `--candidates` 指向已有候选文件。
 
@@ -165,3 +205,18 @@ Listwise 将成功和回退结果增量写入重排输出目录下的 `checkpoin
 `Hit@K` 表示至少命中一个证据页，`Recall@K` 表示命中的证据页比例，`RecallAll@K` 表示命中全部证据页。`IoU@0.5` 在召回且带有效框的标注页上计算，`end_to_end_IoU@0.5` 将未召回的标注页计为失败。DocScope 另报 `fact_coverage@0.5`，每条事实命中至少一个可接受的区域即记为覆盖。
 
 历史 MMDocIR 实验见[融合检索报告](report/retriever/fusion_retrieval_20261006.md)。
+
+## 回归测试
+
+在项目根目录运行。测试覆盖混合维度归档、页面 ID 对齐、ViDoRe 分级指标、重排候选顺序、证据框校验、检查点恢复及互斥写入。测试使用小型输入，运行时无需加载模型权重。
+
+```bash
+PYTHONPATH=code python -m unittest discover -s tests -v
+```
+
+Windows PowerShell 中可运行同一套测试。
+
+```powershell
+$env:PYTHONPATH = 'code'
+python -m unittest discover -s tests -v
+```

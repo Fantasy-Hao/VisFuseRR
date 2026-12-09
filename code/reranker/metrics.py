@@ -1,6 +1,9 @@
+"""Reranking comparisons and evidence localization metrics."""
+
 from statistics import mean
 
 from retriever.metrics import evaluate as evaluate_ranking
+from utils import is_normalized_box
 
 
 def evaluate(queries, before, results):
@@ -41,6 +44,24 @@ def best_overlap(predicted, ground_truth):
     return best_iou, best_containment
 
 
+def evidence_by_page(result, ranking):
+    rows = result.get("evidence", [])
+    if not isinstance(rows, list):
+        raise ValueError(f"Expected an evidence array for query {result['qid']}")
+    predictions = {}
+    for row in rows:
+        uid = row.get("page_uid") if isinstance(row, dict) else None
+        if type(uid) is not int:
+            raise ValueError(f"Invalid evidence page ID for query {result['qid']}")
+        if uid not in ranking:
+            continue
+        boxes = row.get("evidence_boxes")
+        if uid in predictions or not isinstance(boxes, list) or not all(map(is_normalized_box, boxes)):
+            raise ValueError(f"Invalid evidence boxes for query {result['qid']}, page {uid}")
+        predictions[uid] = boxes
+    return predictions
+
+
 def evaluate_localization(queries, results):
     """Score localization on annotated pages, with missed pages counted end to end."""
     results_by_query = {row["qid"]: row for row in results}
@@ -49,11 +70,7 @@ def evaluate_localization(queries, results):
     for query in queries:
         qid = query["qid"]
         result = results_by_query[qid]
-        ranking = set(result["ranking"])
-        predictions = {
-            row["page_uid"]: row["evidence_boxes"]
-            for row in result.get("evidence", []) if row["page_uid"] in ranking
-        }
+        predictions = evidence_by_page(result, set(result["ranking"]))
         truth_by_page = {uid: boxes for uid, boxes in query.get("gt_boxes", {}).items() if boxes}
         n_gt_pages += len(truth_by_page)
         for alternatives in query.get("gt_facts", []):

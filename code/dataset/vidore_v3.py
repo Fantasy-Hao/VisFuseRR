@@ -6,7 +6,6 @@ import pyarrow.parquet as pq
 
 from utils import candidate_span
 
-
 PREFIX = "vidore_v3_"
 
 
@@ -19,8 +18,22 @@ def shards(corpus, part):
 
 def rows(paths, columns):
     for path in paths:
-        for batch in pq.ParquetFile(path).iter_batches(batch_size=32, columns=columns):
-            yield from batch.to_pylist()
+        with pq.ParquetFile(path) as parquet:
+            for batch in parquet.iter_batches(batch_size=32, columns=columns):
+                yield from batch.to_pylist()
+
+
+def load_qrels(corpus, page_index):
+    qrels = defaultdict(dict)
+    for row in rows(shards(corpus, "qrels"), ["query_id", "corpus_id", "score"]):
+        grade, corpus_id = row["score"], row["corpus_id"]
+        if grade not in (0, 1, 2) or corpus_id not in page_index:
+            raise ValueError(f"Invalid page qrel in {corpus}: {row}")
+        if grade:
+            uid = page_index[corpus_id]
+            relevant = qrels[row["query_id"]]
+            relevant[uid] = max(relevant.get(uid, 0), grade)
+    return qrels
 
 
 class ViDoReV3:
@@ -28,9 +41,12 @@ class ViDoReV3:
 
     def __init__(self, root, *, subset=None, language=None):
         self.language = language
+        subset_name = subset.removeprefix(PREFIX) if subset is not None else None
         corpora = [root] if (root / "corpus").is_dir() else sorted(root.glob(f"{PREFIX}*"))
-        self.corpora = [path for path in corpora if path.is_dir()
-                        and (subset is None or path.name.removeprefix(PREFIX) == subset.removeprefix(PREFIX))]
+        self.corpora = [
+            path for path in corpora
+            if path.is_dir() and (subset_name is None or path.name.removeprefix(PREFIX) == subset_name)
+        ]
         if not self.corpora:
             raise FileNotFoundError(f"No ViDoRe V3 corpus matches {subset or 'all'} in {root}")
         self.page_sources = []
@@ -52,18 +68,12 @@ class ViDoReV3:
                 raise ValueError(f"Empty corpus or duplicate page IDs in {corpus}")
             index = {uid: offset + i for i, uid in enumerate(page_ids)}
             end = offset + len(page_ids)
-            self.page_sources.append((range(offset, end), paths, page_ids))
-            self.pages.update((uid, {"corpus": name, **page})
-                              for uid, page in zip(range(offset, end), page_rows, strict=True))
-            qrels = defaultdict(dict)
-            for row in rows(shards(corpus, "qrels"), ["query_id", "corpus_id", "score"]):
-                grade = row["score"]
-                if grade not in (0, 1, 2) or row["corpus_id"] not in index:
-                    raise ValueError(f"Invalid page qrel in {corpus}: {row}")
-                uid = index[row["corpus_id"]]
-                if grade:
-                    rel = qrels[row["query_id"]]
-                    rel[uid] = max(rel.get(uid, 0), grade)
+            span = range(offset, end)
+            self.page_sources.append((span, paths, page_ids))
+            self.pages.update(
+                (uid, {"corpus": name, **page}) for uid, page in zip(span, page_rows, strict=True)
+            )
+            qrels = load_qrels(corpus, index)
             seen = set()
             for row in rows(shards(corpus, "queries"), ["query_id", "query", "language"]):
                 source_id = row["query_id"]
@@ -75,9 +85,16 @@ class ViDoReV3:
                 rel = qrels.get(source_id)
                 if not rel:
                     raise ValueError(f"No positive page judgments for query {source_id} in {corpus}")
-                queries.append({"qid": len(queries), "source_qid": f"{name}:{source_id}",
-                                "query": row["query"], "language": row["language"], "group": name,
-                                "cand_span": [offset, end - 1], "gt_pages": sorted(rel), "gt_relevance": rel})
+                queries.append({
+                    "qid": len(queries),
+                    "source_qid": f"{name}:{source_id}",
+                    "query": row["query"],
+                    "language": row["language"],
+                    "group": name,
+                    "cand_span": [offset, end - 1],
+                    "gt_pages": sorted(rel),
+                    "gt_relevance": rel,
+                })
                 if len(queries) == limit:
                     return queries, None
             if set(qrels) - seen:

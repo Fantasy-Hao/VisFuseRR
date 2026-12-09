@@ -10,9 +10,9 @@ from shutil import copyfileobj
 import pymupdf
 
 from utils import (
-    RENDER_DPI, atomic_output, candidate_span, normalize_box, read_jsonl, report_progress,
+    atomic_output, candidate_span, iter_jsonl,
+    normalize_box, render_pages, report_progress, selected_pdf_pages,
 )
-
 
 ANNOTATIONS = ("LongDocURL_public_with_subtask_category.jsonl", "LongDocURL_public.jsonl")
 BOX = re.compile(r"<box>\s*([^<>]*?)\s*</box>", re.IGNORECASE)
@@ -33,14 +33,12 @@ class LongDocURL:
         self.documents = {}
 
     def load(self, limit=None, *, include_ocr=False, include_layouts=False):
-        entries = [item for item in read_jsonl(self.annotations) if item["evidence_pages"]][:limit]
-        if not entries:
-            raise ValueError("No LongDocURL queries with annotated evidence pages")
-
         documents = {}
         queries = []
         next_uid = 0
-        for item in entries:
+        for item in iter_jsonl(self.annotations):
+            if not item["evidence_pages"]:
+                continue
             doc_id = item["doc_no"]
             total = item["total_pages"]
             if re.fullmatch(r"[0-9]{7}", doc_id) is None or type(total) is not int or total < 1:
@@ -66,7 +64,11 @@ class LongDocURL:
             if include_layouts:
                 query["gt_boxes"] = self.evidence_boxes(item["detailed_evidences"], set(pages), start)
             queries.append(query)
+            if len(queries) == limit:
+                break
 
+        if not queries:
+            raise ValueError("No LongDocURL queries with annotated evidence pages")
         texts = None
         if include_ocr:
             texts = {}
@@ -105,9 +107,9 @@ class LongDocURL:
                 page_boxes[uid].add(box)
         return {uid: sorted(boxes) for uid, boxes in page_boxes.items()}
 
-    def prepare_pdfs(self, documents):
-        """Extract missing PDFs listed in a documents mapping from the local archive."""
-        pending = {f"{doc_id}.pdf" for doc_id in documents if not (self.pdf_dir / f"{doc_id}.pdf").is_file()}
+    def prepare_pdfs(self, doc_ids):
+        """Extract requested PDFs that are missing from the local directory."""
+        pending = {f"{doc_id}.pdf" for doc_id in doc_ids if not (self.pdf_dir / f"{doc_id}.pdf").is_file()}
         if pending and self.archive.is_file():
             count = len(pending)
             label = f"Extracting LongDocURL PDFs from {self.archive.name}"
@@ -142,18 +144,8 @@ class LongDocURL:
             yield document
 
     def images(self, ids):
-        pending = set(ids)
-        selected = {}
-        for doc_id, (start, end) in self.documents.items():
-            pages = pending.intersection(range(start, end))
-            if pages:
-                selected[doc_id] = (start, end, sorted(pages))
-                pending.difference_update(pages)
-        if pending:
-            raise IndexError("Image page UID outside the loaded LongDocURL documents")
-        self.prepare_pdfs(selected)
-        for doc_id, (start, end, pages) in selected.items():
+        selected = list(selected_pdf_pages(self.documents, ids))
+        self.prepare_pdfs(doc_id for doc_id, _, _, _ in selected)
+        for doc_id, start, end, pages in selected:
             with self.open_pdf(doc_id, end - start) as document:
-                for uid in pages:
-                    image = document[uid - start].get_pixmap(dpi=RENDER_DPI, alpha=False, annots=False)
-                    yield uid, image.tobytes("jpeg", jpg_quality=90)
+                yield from render_pages(document, start, pages)

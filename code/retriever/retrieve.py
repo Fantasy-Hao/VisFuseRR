@@ -1,6 +1,5 @@
 """Shared candidate selection, scoring and output utilities for page retrieval."""
 
-import json
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,12 +10,15 @@ import numpy as np
 from dataset import dataset_from_args, parser
 from utils import (
     atomic_output, dataset_folder, embeddings_path, group_candidates, positive_int,
-    report_progress, results_dir, write_json,
+    report_progress, results_dir, write_json, write_json_line,
 )
 
+from . import CANDIDATES_FILENAME
 from .embeddings import load_embeddings
 from .metrics import KS, evaluate
 from .model import encoder_options
+
+QUERY_BATCH_SIZE = 64
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,7 @@ class CandidatePool:
     page_ids: np.ndarray
     text_scores: np.ndarray
     image_scores: np.ndarray
-    indices: np.ndarray
+    indices: np.ndarray  # Positions in the full search scope.
     text_positions: np.ndarray
     image_positions: np.ndarray
 
@@ -39,8 +41,13 @@ def candidate_pool(query, page_ids, text_scores, image_scores, text_topk, image_
     image_order = rank(image_scores, page_ids, image_topk)
     union = np.union1d(text_order, image_order)
     return CandidatePool(
-        query, page_ids[union], text_scores[union], image_scores[union], union,
-        np.searchsorted(union, text_order), np.searchsorted(union, image_order),
+        query=query,
+        page_ids=page_ids[union],
+        text_scores=text_scores[union],
+        image_scores=image_scores[union],
+        indices=union,
+        text_positions=np.searchsorted(union, text_order),
+        image_positions=np.searchsorted(union, image_order),
     )
 
 
@@ -54,18 +61,26 @@ def validate_depths(args):
 def score_queries(dataset, queries, embeddings):
     for group in group_candidates(queries):
         page_ids = np.asarray(dataset.candidate_ids(group[0]))
+        if not page_ids.size:
+            raise ValueError(f"Empty search scope for query {group[0]['qid']}")
         try:
             indices = [embeddings.page_index[uid] for uid in page_ids]
-            visual = np.stack([embeddings.visual_queries[query["qid"]] for query in group])
-            text = np.stack([embeddings.text_queries[query["qid"]] for query in group])
         except KeyError as error:
             raise ValueError("The archive does not cover this selection. Re-run encode for these queries.") from error
-        page_texts, page_images = embeddings.texts[indices], embeddings.images[indices]
-        for start in range(0, len(group), 64):
-            end = start + 64
-            text_scores = text[start:end] @ page_texts.T
-            image_scores = visual[start:end] @ page_images.T
-            for query, raw_text, raw_image in zip(group[start:end], text_scores, image_scores, strict=True):
+        first = indices[0]
+        if all(index == first + offset for offset, index in enumerate(indices)):
+            # Sorted archives normally hold each search scope in one contiguous block.
+            indices = slice(first, first + len(indices))
+        page_texts = embeddings.texts[indices]
+        page_images = embeddings.images[indices]
+
+        for start in range(0, len(group), QUERY_BATCH_SIZE):
+            batch = group[start:start + QUERY_BATCH_SIZE]
+            visual = np.stack([embeddings.visual_queries[query["qid"]] for query in batch])
+            text = np.stack([embeddings.text_queries[query["qid"]] for query in batch])
+            text_scores = text @ page_texts.T
+            image_scores = visual @ page_images.T
+            for query, raw_text, raw_image in zip(batch, text_scores, image_scores, strict=True):
                 if not (np.isfinite(raw_text).all() and np.isfinite(raw_image).all()):
                     raise ValueError(f"Non-finite retrieval scores for query {query['qid']}. Check the embeddings.")
                 yield query, page_ids, raw_text, raw_image
@@ -75,8 +90,13 @@ def candidate_record(pool, scores, order, *, page_metadata=None):
     candidates = []
     for position, index in enumerate(order, 1):
         uid = int(pool.page_ids[index])
-        item = {"page_uid": uid, "rank": position, "score": float(scores[index]),
-                "text_score": float(pool.text_scores[index]), "image_score": float(pool.image_scores[index])}
+        item = {
+            "page_uid": uid,
+            "rank": position,
+            "score": float(scores[index]),
+            "text_score": float(pool.text_scores[index]),
+            "image_score": float(pool.image_scores[index]),
+        }
         if page_metadata is not None:
             item.update(page_metadata(uid))
         candidates.append(item)
@@ -108,40 +128,58 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
         for query, ids, text, image in score_queries(dataset, queries, embeddings)
     )
     rankings = {method: {} for method in outputs}
+    expected_qids = {query["qid"] for query in queries}
     total_pool_size = 0
     label = "Retrieving queries"
     report_progress(label, 0, len(queries), every=100)
-    with ExitStack() as stack:
-        streams = {
-            method: stack.enter_context(atomic_output(dest / "topk_candidates.jsonl", encoding="utf-8"))
-            for method, (dest, _) in outputs.items()
-        }
-        for completed, (pool, scores_by_method) in enumerate(score_pools(pools, queries, embeddings), 1):
-            total_pool_size += len(pool.page_ids)
-            for method, scores in scores_by_method.items():
-                order = rank(scores, pool.page_ids, args.topk)
-                rankings[method][pool.query["qid"]] = pool.page_ids[order].tolist()
-                record = candidate_record(pool, scores, order, page_metadata=page_metadata)
-                streams[method].write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
-            report_progress(label, completed, len(queries), every=100)
-
     metadata = {
         "dataset": dataset_folder(args).as_posix(),
         "search_scope": "benchmark_corpus" if vidore else "document",
-        "candidate_pool": {"method": "union", "image_topk": args.image_topk, "text_topk": args.text_topk,
-                           "mean_size": total_pool_size / len(queries)},
+        "candidate_pool": {
+            "method": "union",
+            "image_topk": args.image_topk,
+            "text_topk": args.text_topk,
+        },
         "topk": args.topk,
         "embedding_model": args.embedding_model_name,
         "text_embedding_model": args.text_embedding_model_name or args.embedding_model_name,
     }
-    for method, (dest, extra) in outputs.items():
-        path = results_dir(args, dest) / metrics_filename
-        write_json(path, {**metadata, **extra, **evaluate(queries, rankings[method])})
+    with ExitStack() as stack:
+        streams = {
+            method: stack.enter_context(atomic_output(dest / CANDIDATES_FILENAME, encoding="utf-8"))
+            for method, (dest, _) in outputs.items()
+        }
+        for completed, (pool, scores_by_method) in enumerate(score_pools(pools, queries, embeddings), 1):
+            qid = pool.query["qid"]
+            if qid not in expected_qids:
+                raise ValueError(f"Unexpected ranking for query {qid}")
+            if scores_by_method.keys() != streams.keys():
+                raise ValueError(f"Missing or unexpected scoring methods for query {qid}")
+            total_pool_size += len(pool.page_ids)
+            for method, scores in scores_by_method.items():
+                if scores.shape != pool.page_ids.shape or not np.isfinite(scores).all():
+                    raise ValueError(f"{method} returned invalid candidate scores for query {qid}")
+                if qid in rankings[method]:
+                    raise ValueError(f"Duplicate ranking for query {qid}")
+                order = rank(scores, pool.page_ids, args.topk)
+                rankings[method][qid] = pool.page_ids[order].tolist()
+                record = candidate_record(pool, scores, order, page_metadata=page_metadata)
+                write_json_line(streams[method], record)
+            report_progress(label, completed, len(queries), every=100)
+
+        metadata["candidate_pool"]["mean_size"] = total_pool_size / len(queries)
+        metrics = {}
+        for method, (dest, extra) in outputs.items():
+            path = results_dir(args, dest) / metrics_filename
+            metrics[method] = path, {**metadata, **extra, **evaluate(queries, rankings[method])}
+
+    for method, (path, report) in metrics.items():
+        write_json(path, report)
         print(f"Saved {method} metrics to {path}", flush=True)
 
 
 def retrieval_parser(description):
-    cli = parser(description, page_retrieval=True)
+    cli = parser(description)
     encoder_options(cli)
     cli.add_argument("--embeddings", type=Path, help="Embedding .npz file for both retrieval modalities")
     cli.add_argument("--allow-moved-archive", action="store_true", help="Allow the saved dataset path to differ")

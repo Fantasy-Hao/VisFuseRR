@@ -1,3 +1,5 @@
+"""Per-query page ranking metrics and their aggregate scores."""
+
 import math
 from collections import defaultdict
 from statistics import mean
@@ -12,27 +14,31 @@ def query_metrics(ranking, relevant_pages, ks=KS, *, grades=None):
     if len(set(ranking)) != len(ranking):
         raise ValueError("Duplicate page identifiers in a ranking")
 
+    graded = grades is not None
+    gains = grades if graded else dict.fromkeys(relevant, 1)
+    if gains.keys() != relevant or any(not math.isfinite(gain) or gain <= 0 for gain in gains.values()):
+        raise ValueError("Relevance gains must be positive and match the ground-truth pages")
+
     metrics = {}
-    gains = dict.fromkeys(relevant, 1) if grades is None else grades
     ideal_gains = sorted(gains.values(), reverse=True)
     for k in ks:
         retrieved = ranking[:k]
-        hit_ranks = [rank for rank, uid in enumerate(retrieved, 1) if uid in relevant]
+        hits = [(rank, gains[uid]) for rank, uid in enumerate(retrieved, 1) if uid in relevant]
+        n_hits = len(hits)
         # Graded ViDoRe runs use TREC cutoffs. Keep the existing document-local denominators.
-        precision_divisor = k if grades is not None else len(retrieved)
-        ap_divisor = len(relevant) if grades is not None else min(k, len(relevant))
-        dcg = sum(gains[uid] / math.log2(rank + 1) for rank, uid in enumerate(retrieved, 1) if uid in relevant)
-        ideal_dcg = sum(grade / math.log2(rank + 1)
-                        for rank, grade in enumerate(ideal_gains[:k], 1))
-        precision_sum = sum(hits / rank for hits, rank in enumerate(hit_ranks, 1))
+        precision_divisor = k if graded else len(retrieved)
+        ap_divisor = len(relevant) if graded else min(k, len(relevant))
+        dcg = sum(gain / math.log2(rank + 1) for rank, gain in hits)
+        ideal_dcg = sum(gain / math.log2(rank + 1) for rank, gain in enumerate(ideal_gains[:k], 1))
+        precision_sum = sum(count / rank for count, (rank, _) in enumerate(hits, 1))
         metrics.update({
-            f"Recall@{k}": len(hit_ranks) / len(relevant),
-            f"RecallAll@{k}": int(len(hit_ranks) == len(relevant)),
-            f"Hit@{k}": int(bool(hit_ranks)),
-            f"Precision@{k}": len(hit_ranks) / precision_divisor if precision_divisor else 0,
+            f"Recall@{k}": n_hits / len(relevant),
+            f"RecallAll@{k}": int(n_hits == len(relevant)),
+            f"Hit@{k}": int(bool(hits)),
+            f"Precision@{k}": n_hits / precision_divisor if precision_divisor else 0,
             f"NDCG@{k}": dcg / ideal_dcg,
             f"MAP@{k}": precision_sum / ap_divisor,
-            f"MRR@{k}": 1 / hit_ranks[0] if hit_ranks else 0,
+            f"MRR@{k}": 1 / hits[0][0] if hits else 0,
         })
     return metrics
 
@@ -42,6 +48,8 @@ def evaluate(queries, rankings, ks=KS):
     domains = defaultdict(list)
     for query in queries:
         qid, group = query["qid"], query["group"]
+        if qid not in rankings:
+            raise ValueError(f"No ranking for query {qid}")
         metrics = query_metrics(rankings[qid], query["gt_pages"], ks, grades=query.get("gt_relevance"))
         rows.append({"qid": qid, "group": group, **metrics})
         domains[group].append(metrics)

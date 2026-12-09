@@ -1,4 +1,4 @@
-"""Read and write the shared dual-route embedding archive."""
+"""Read and write the dual-route embedding archive."""
 
 from dataclasses import dataclass
 
@@ -6,20 +6,32 @@ import numpy as np
 
 from utils import archive_selection, atomic_output, embeddings_path, query_key
 
-from .prepare import OCR_MODEL, SUMMARY_MODEL
+from . import OCR_MODEL, SUMMARY_MODEL
+
+REQUIRED_FIELDS = {
+    "selection", "text_model", "text_sources", "query_ids", "query_keys", "page_ids",
+    "queries", "text_queries", "texts", "images",
+}
 
 
-@dataclass
+@dataclass(frozen=True)
 class Embeddings:
-    visual_queries: dict
-    text_queries: dict
-    page_index: dict
+    visual_queries: dict[int, np.ndarray]
+    text_queries: dict[int, np.ndarray]
+    page_index: dict[int, int]
     texts: np.ndarray
     images: np.ndarray
 
 
-def save_embeddings(args, queries, page_ids, *, visual_queries, text_queries, texts, images):
+def archive_path(args):
     path = embeddings_path(args)
+    if path.is_dir() or path.suffix.lower() != ".npz":
+        raise ValueError("Pass an embedding .npz file to --embeddings.")
+    return path
+
+
+def save_embeddings(args, queries, page_ids, *, visual_queries, text_queries, texts, images):
+    path = archive_path(args)
     with atomic_output(path, "wb") as stream:
         np.savez(
             stream,
@@ -37,18 +49,14 @@ def save_embeddings(args, queries, page_ids, *, visual_queries, text_queries, te
 
 
 def load_embeddings(args, queries, *, allow_moved_archive=False):
-    path = embeddings_path(args)
-    if path.is_dir() or path.suffix.lower() != ".npz":
-        raise ValueError("Pass an embedding .npz file to --embeddings.")
+    path = archive_path(args)
     if not path.is_file():
         raise FileNotFoundError(f"Missing {path}. Run bash run.sh encode to build the archive.")
     archive = np.load(path, allow_pickle=False)
-    if not isinstance(archive, np.lib.npyio.NpzFile):
+    if isinstance(archive, np.ndarray):
         raise ValueError(f"Expected an NPZ archive at {path}")
     with archive as saved:
-        required = {"selection", "text_model", "text_sources", "query_ids", "query_keys", "page_ids",
-                    "queries", "text_queries", "texts", "images"}
-        if missing := required.difference(saved.files):
+        if missing := REQUIRED_FIELDS.difference(saved.files):
             raise ValueError(f"Missing fields in {path}: {', '.join(sorted(missing))}. Re-run encode.")
         selection = saved["selection"].tolist()
         if saved["text_sources"].tolist() != [SUMMARY_MODEL, OCR_MODEL]:
@@ -77,15 +85,21 @@ def load_embeddings(args, queries, *, allow_moved_archive=False):
             or len(page_ids) != len(texts) or len(page_ids) != len(images)
         ):
             raise ValueError(f"Invalid embedding archive dimensions or page/query IDs: {path}")
-        query_vectors = dict(zip(query_ids.tolist(), visual_queries))
+        qids = query_ids.tolist()
         page_index = {uid: index for index, uid in enumerate(page_ids.tolist())}
-        if len(query_vectors) != len(query_ids) or len(page_index) != len(page_ids):
+        if len(set(qids)) != len(qids) or len(page_index) != len(page_ids):
             raise ValueError(f"Duplicate IDs in embedding archive: {path}")
         query_keys = saved["query_keys"]
         if query_keys.shape != query_ids.shape:
             raise ValueError(f"Invalid query metadata in embedding archive: {path}")
-        keys = dict(zip(query_ids.tolist(), query_keys.tolist()))
+        keys = dict(zip(qids, query_keys.tolist(), strict=True))
         for query in queries:
             if keys.get(query["qid"]) != query_key(query):
                 raise ValueError(f"Query {query['qid']} is missing or changed. Rebuild {path} with encode.")
-    return Embeddings(query_vectors, dict(zip(query_ids.tolist(), text_queries)), page_index, texts, images)
+    return Embeddings(
+        visual_queries=dict(zip(qids, visual_queries, strict=True)),
+        text_queries=dict(zip(qids, text_queries, strict=True)),
+        page_index=page_index,
+        texts=texts,
+        images=images,
+    )

@@ -6,8 +6,10 @@ from contextlib import contextmanager
 
 import pymupdf
 
-from utils import RENDER_DPI, candidate_span, normalize_box, report_progress
-
+from utils import (
+    RENDER_DPI, candidate_span, normalize_box,
+    render_pages, report_progress, selected_pdf_pages,
+)
 
 SPLITS = ("dev", "test", "test-unseen", "all")
 
@@ -64,7 +66,7 @@ class DocScope:
                 dimensions = {}
                 for qid, item in items:
                     evidence = item["evidences"]
-                    pages = {label["page"] for label in evidence}
+                    pages = {region["page"] for region in evidence}
                     if not pages or any(type(page) is not int or not 1 <= page <= len(document) for page in pages):
                         raise ValueError(f"Invalid DocScope evidence pages for {item['id']}")
                     query = {
@@ -113,16 +115,6 @@ class DocScope:
         return {uid: sorted(boxes) for uid, boxes in page_boxes.items()}, facts
 
     def images(self, ids):
-        pending = set(ids)
-        for doc_id, (start, end) in self.documents.items():
-            selected = sorted(pending.intersection(range(start, end)))
-            if selected:
-                with self.open_pdf(doc_id) as document:
-                    for uid in selected:
-                        image = document[uid - start].get_pixmap(dpi=RENDER_DPI, alpha=False, annots=False)
-                        yield uid, image.tobytes("jpeg", jpg_quality=90)
-                pending.difference_update(selected)
-            if not pending:
-                break
-        if pending:
-            raise IndexError("Image page UID outside the loaded DocScope documents")
+        for doc_id, start, _, pages in selected_pdf_pages(self.documents, ids):
+            with self.open_pdf(doc_id) as document:
+                yield from render_pages(document, start, pages)

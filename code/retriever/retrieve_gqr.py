@@ -9,10 +9,11 @@ from torch.nn import functional as F
 
 from utils import positive_int, retrieval_dir
 
+from . import DENSE_GQR_DIR
 from .retrieve import retrieval_parser, run_cli, run_retrieval
 
-
 METHOD = "Dense GQR"
+BATCH_SIZE = 32
 
 
 @dataclass(frozen=True)
@@ -34,8 +35,7 @@ def refine(query, pages, text_scores, mask, settings):
     z = original
     visual = log_probs((pages @ z.unsqueeze(-1)).squeeze(-1), settings.visual_temperature, mask)
     text = log_probs(text_scores, settings.text_temperature, mask)
-    text_p = text.exp()
-    target = (visual.exp() + text_p) * 0.5
+    target = (visual.exp() + text.exp()) * 0.5
     for step in range(settings.steps):
         if step:
             visual = log_probs((pages @ z.unsqueeze(-1)).squeeze(-1), settings.visual_temperature, mask)
@@ -46,21 +46,18 @@ def refine(query, pages, text_scores, mask, settings):
     return (pages @ z.unsqueeze(-1)).squeeze(-1).masked_fill(~mask, -torch.inf)
 
 
-def blocks(rows, size=32):
-    for start in range(0, len(rows), size):
-        yield rows[start:start + size]
-
-
 def make_batch(candidates, embeddings):
     pool_size = max(len(row.page_ids) for row in candidates)
     queries = np.stack([embeddings.visual_queries[row.query["qid"]] for row in candidates]).astype(np.float32)
     images = np.zeros((len(candidates), pool_size, queries.shape[1]), dtype=np.float32)
     text = np.zeros((len(candidates), pool_size), dtype=np.float32)
     mask = np.zeros(text.shape, dtype=bool)
-    for j, row in enumerate(candidates):
-        n = len(row.page_ids)
-        images[j, :n] = embeddings.images[[embeddings.page_index[uid] for uid in row.page_ids]]
-        text[j, :n], mask[j, :n] = row.text_scores, True
+    for index, pool in enumerate(candidates):
+        depth = len(pool.page_ids)
+        page_rows = [embeddings.page_index[uid] for uid in pool.page_ids]
+        images[index, :depth] = embeddings.images[page_rows]
+        text[index, :depth] = pool.text_scores
+        mask[index, :depth] = True
     return tuple(torch.from_numpy(x) for x in (queries, images, text, mask))
 
 
@@ -68,7 +65,8 @@ def score_pools(pools, queries, embeddings, *, settings):
     # Keep GQR batches and JSONL rows in dataset query order.
     candidates = {pool.query["qid"]: pool for pool, _, _ in pools}
     candidates = [candidates[q["qid"]] for q in queries]
-    for rows in blocks(candidates):
+    for start in range(0, len(candidates), BATCH_SIZE):
+        rows = candidates[start:start + BATCH_SIZE]
         batch = make_batch(rows, embeddings)
         scores = refine(*batch, settings).numpy()
         for row, values in zip(rows, scores, strict=True):
@@ -79,7 +77,7 @@ def score_pools(pools, queries, embeddings, *, settings):
 def search(args):
     torch.set_num_threads(args.threads)
     settings = Settings()
-    dest = retrieval_dir(args) / "retrieval_dense_gqr"
+    dest = retrieval_dir(args) / DENSE_GQR_DIR
     outputs = {METHOD: (dest, {"protocol": "fixed", "settings": asdict(settings)})}
     run_retrieval(args, partial(score_pools, settings=settings), outputs, "metrics_dense_gqr.json")
 
