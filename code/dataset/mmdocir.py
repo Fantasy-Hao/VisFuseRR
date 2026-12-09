@@ -2,7 +2,8 @@
 
 import pyarrow.parquet as pq
 
-from utils import candidate_span, iter_jsonl, normalize_box
+from common.files import iter_jsonl
+from common.pages import candidate_span, normalize_box
 
 
 class MMDocIR:
@@ -92,11 +93,12 @@ class MMDocIR:
         pending = set(ids)
         if not pending:
             return
-        with pq.ParquetFile(self.pages_path) as pages:
+        # Stream large image column chunks instead of buffering a whole row group.
+        with pq.ParquetFile(self.pages_path, buffer_size=1024 * 1024, pre_buffer=False) as pages:
             if min(pending) < 0 or max(pending) >= pages.metadata.num_rows:
                 raise IndexError("Image page UID outside parquet")
             offset = 0
-            for batch in pages.iter_batches(batch_size=64, columns=["image_binary"]):
+            for batch in pages.iter_batches(batch_size=64, columns=["image_binary"], use_threads=False):
                 end = offset + len(batch)
                 for uid in sorted(pending.intersection(range(offset, end))):
                     binary = batch.column(0)[uid - offset].as_py()

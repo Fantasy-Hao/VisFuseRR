@@ -8,5 +8,6 @@ output/
 results/
 model/
 temp/
+tests/
 ms-swift
 ms-swift.zip

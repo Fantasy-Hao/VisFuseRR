@@ -9,10 +9,9 @@ from shutil import copyfileobj
 
 import pymupdf
 
-from utils import (
-    atomic_output, candidate_span, iter_jsonl,
-    normalize_box, render_pages, report_progress, selected_pdf_pages,
-)
+from common.files import atomic_output, iter_jsonl
+from common.pages import candidate_span, normalize_box, pdf_text, render_pages, selected_pdf_pages
+from common.runtime import report_progress
 
 ANNOTATIONS = ("LongDocURL_public_with_subtask_category.jsonl", "LongDocURL_public.jsonl")
 BOX = re.compile(r"<box>\s*([^<>]*?)\s*</box>", re.IGNORECASE)
@@ -78,7 +77,7 @@ class LongDocURL:
             report_progress(label, 0, count, every=10)
             for completed, (doc_id, (start, end)) in enumerate(documents.items(), 1):
                 with self.open_pdf(doc_id, end - start) as document:
-                    texts.update((uid, page.get_text("text", sort=True)) for uid, page in enumerate(document, start))
+                    texts.update(pdf_text(document, start))
                 report_progress(label, completed, count, every=10)
         self.documents = documents
         return queries, texts

@@ -1,0 +1,64 @@
+2026-12-09T18:13:54 resumed local docscope-all summary using current workspace
+Checking DocScope PDFs: 0/270
+Checking DocScope PDFs: 1/270
+Checking DocScope PDFs: 10/270
+Checking DocScope PDFs: 20/270
+Checking DocScope PDFs: 30/270
+Checking DocScope PDFs: 40/270
+Checking DocScope PDFs: 50/270
+Checking DocScope PDFs: 60/270
+Checking DocScope PDFs: 70/270
+Checking DocScope PDFs: 80/270
+Checking DocScope PDFs: 90/270
+Checking DocScope PDFs: 100/270
+Checking DocScope PDFs: 110/270
+Checking DocScope PDFs: 120/270
+Checking DocScope PDFs: 130/270
+Checking DocScope PDFs: 140/270
+Checking DocScope PDFs: 150/270
+Checking DocScope PDFs: 160/270
+Checking DocScope PDFs: 170/270
+Checking DocScope PDFs: 180/270
+Checking DocScope PDFs: 190/270
+Checking DocScope PDFs: 200/270
+Checking DocScope PDFs: 210/270
+Checking DocScope PDFs: 220/270
+Checking DocScope PDFs: 230/270
+Checking DocScope PDFs: 240/270
+Checking DocScope PDFs: 250/270
+Checking DocScope PDFs: 260/270
+Checking DocScope PDFs: 270/270
+summary: 1/14014
+summary: 25/14014
+summary: 50/14014
+summary: 75/14014
+Incomplete summary at 1536 tokens (length). Increasing the budget.
+summary: 100/14014
+summary: 125/14014
+summary: 150/14014
+summary: 175/14014
+summary: 200/14014
+summary: 225/14014
+summary: 250/14014
+summary: 275/14014
+summary: 300/14014
+summary: 325/14014
+summary: 350/14014
+Incomplete summary at 1536 tokens (length). Increasing the budget.
+Incomplete summary at 1536 tokens (length). Increasing the budget.
+Incomplete summary at 1536 tokens (length). Increasing the budget.
+summary: 375/14014
+summary: 400/14014
+summary: 425/14014
+summary: 450/14014
+summary: 475/14014
+summary: 500/14014
+summary: 525/14014
+summary: 550/14014
+summary: 575/14014
+summary: 600/14014
+summary: 625/14014
+summary: 650/14014
+summary: 675/14014
+summary: 700/14014
+summary: 725/14014

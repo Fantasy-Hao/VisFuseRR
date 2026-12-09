@@ -4,7 +4,7 @@ from collections import defaultdict
 
 import pyarrow.parquet as pq
 
-from utils import candidate_span
+from common.pages import candidate_span
 
 PREFIX = "vidore_v3_"
 

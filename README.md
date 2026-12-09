@@ -1,38 +1,24 @@
 # VisFuseRR
 
-页面检索流程为原始页面图像、Qwen4 页面摘要、PaddleOCR 页面 Markdown、图文双路 dense 编码和 Dense GQR。MMDocIR、DocScope、LongDocURL 搜索问题所属文档。ViDoRe V3 搜索每条查询所在子集的完整页面语料，允许跨 PDF 命中。
+页面检索流程为原始页面图像、AutoDL DeepSeek 页面摘要、PaddleOCR 页面 Markdown、图文双路 dense 编码和 Dense GQR。MMDocIR、DocScope、LongDocURL 搜索问题所属文档。ViDoRe V3 搜索每条查询所在子集的完整页面语料，允许跨 PDF 命中。
 
-源码入口见[检索代码结构](#检索代码结构)，方法说明见[检索与重排方法](#检索与重排方法)，运行步骤见[准备、编码和检索](#准备编码和检索)。
+源码入口见[项目结构](#项目结构)，方法说明见[检索与重排方法](#检索与重排方法)，运行步骤见[准备、编码和检索](#准备编码和检索)。
 
-## 检索代码结构
+## 项目结构
 
-| 文件 | 职责与产物 |
+| 目录或入口 | 职责 |
 |---|---|
-| `run.sh` | 项目命令入口。`bash run.sh --help` 列出阶段、数据选择和四种编码器组合。 |
-| `server.sh`、`server_ocr.sh` | 启动本地摘要服务和可选的 OCR 识别服务。 |
-| `code/dataset/__init__.py` | 定义通用数据集参数，并按数据集名称构造适配器。 |
-| `code/dataset/mmdocir.py` | 读取问题和 Parquet 页面图像，把标注页码映射到文档内候选页。 |
-| `code/dataset/docscope.py` | 按 split 加载可回答问题，渲染所属 PDF 的页面并映射证据页。 |
-| `code/dataset/longdocurl.py` | 读取带证据页的问题，按需解包 PDF，渲染文档内候选页。 |
-| `code/dataset/vidore_v3.py` | 读取各子集的页面、查询和分级 qrels，每条查询搜索所在子集的全量页面。 |
-| `code/retriever/prepare.py` | 生成 Qwen4 摘要与 PaddleOCR Markdown，按页面哈希复用缓存，校验并合并页面文本。 |
-| `code/retriever/model.py` | 封装 Qwen 和 Jina 的本地 dense 编码接口，输出归一化的单向量。 |
-| `code/retriever/encode.py` | 分批编码两路查询、页面图像和合并后的页面文本。 |
-| `code/retriever/embeddings.py` | 读写 `embeddings.npz`，校验数据选择、查询 ID、页面 ID 和每路向量维度。 |
-| `code/retriever/retrieve.py` | 读取归档，两路独立算分并各取 Top-K，再求候选并集。接收各方法的候选得分，统一处理排序、写出和评估。 |
-| `code/retriever/retrieve_gqr.py` | 用两路概率构建固定共识，在候选池内精修视觉查询，返回精修后的视觉分数。 |
-| `code/retriever/retrieve_fuse.py` | 计算五种融合对照的候选分数，保留各方法的归一化范围和缺失值定义。 |
-| `code/retriever/metrics.py` | 计算逐查询指标、Micro、Macro 和分组统计。 |
-| `code/retriever/__init__.py`、`code/retriever/run_encode.sh` | Python 包入口和旧编码脚本的兼容入口。 |
-| `code/reranker/pipeline.py` | 读取候选并验证查询和页 ID，组织页面输入，保存包含原检索顺序的重排结果。 |
-| `code/reranker/pointwise.py`、`code/reranker/model.py` | 用本地 Qwen 或 Jina 模型逐页打分。 |
-| `code/reranker/listwise.py`、`code/reranker/listwise_model.py` | 组装整组候选并请求本地 vLLM，解析模型名次和证据框。 |
-| `code/reranker/checkpoint.py` | 追加保存 Listwise 请求结果，复用内容相同的成功请求。 |
-| `code/reranker/evaluate.py`、`code/reranker/metrics.py` | 从保存的推理产物重建排序，评估重排前后的检索指标及证据定位。 |
-| `code/utils.py` | 提供路径、页面分组、PDF 页面渲染和原子写入等共享工具。 |
-| `sync.ps1` | 在 Windows 将研究服务器的评估结果下载到本地 `results/`。 |
+| [`run.sh`](run.sh) | 准备、编码、检索、重排以及 OCR 和 Listwise 服务的命令入口。 |
+| [`code/dataset/`](code/dataset/) | 四套数据适配器，负责加载查询、候选页、图像和标注。 |
+| [`code/retriever/`](code/retriever/) | `prepare.py` 生成摘要和 OCR 文本，`encode.py` 编码图文并写入向量归档。 |
+| [`code/retriever/search.py`](code/retriever/search.py) | 为 GQR 和融合检索提供图文候选并集，统一写出排序和指标。 |
+| [`code/reranker/`](code/reranker/) | `pointwise.py` 和 `listwise.py` 各自包含模型和推理入口，`pipeline.py` 负责共享的候选加载和推理流程，`evaluate.py` 读取推理结果并评估。 |
+| [`code/common/`](code/common/) | 共享的文件读写、页面处理、路径和运行参数。`pages.py` 按页 ID 读取并校验摘要和 OCR，分别提供 `summary` 和 `ocr` 字段。 |
+| [`sync.ps1`](sync.ps1) | 在 Windows 将研究服务器的评估结果下载到本地 `results/`。 |
 
-检索执行链路是 **数据集 → 页面准备 → 双路编码归档 → 双路召回与候选并集 → GQR 或融合打分 → 排序及评估**。候选 JSONL 写入 `output/`，评估 JSON 写入 `results/`。核查新排序方法时，可从 `retrieve_gqr.py` 或 `retrieve_fuse.py` 的 `score_pools` 追踪其得分，再到 `retrieve.py` 查看共同的排序与写出过程。
+检索执行链路是 **数据集 → 页面准备 → 双路编码归档 → 双路召回与候选并集 → GQR 或融合打分 → 排序及评估**。候选 JSONL 写入 `output/`，评估 JSON 写入 `results/`。
+
+旧版分阶段脚本的调用可迁移到 `bash run.sh encode`、`bash run.sh pointwise`、`bash run.sh listwise` 或 `bash run.sh rerank`。服务入口为 `bash run.sh serve` 和 `bash run.sh serve-ocr`。
 
 ## 检索与重排方法
 
@@ -57,7 +43,6 @@ ViDoRe V3 默认处理本地发现的所有子集和语言。每个子集保留�
 
 | 用途 | 本地目录 |
 |---|---|
-| 摘要 | `model/Qwen4-35B-A3B-FP8/` |
 | PaddleOCR 识别 | `model/PaddleOCR-VL-1.8/` |
 | PaddleOCR 页面解析依赖 | `model/PP-DocLayoutV4/` |
 | 两路支持的 dense 编码器 | `model/Qwen3-VL-Embedding-8B/`、`model/jina-embeddings-v4/` |
@@ -77,25 +62,21 @@ python3.11 -m venv .venv/ocr
 .venv/ocr/bin/python -m pip install -r requirements-ocr.txt
 ```
 
-单 GPU 可以分阶段使用。先启动 Qwen4，生成所需数据的摘要后停止服务，再运行 PaddleOCR。OCR 完成后回到检索环境做编码和检索。
+摘要默认通过 AutoDL 调用 `DeepSeek-V4.1-Flash-1017`。客户端从 `AUTODL_API_KEY` 读取密钥，将页面作为 Base64 JPEG 发送给 AutoDL，并关闭思考模式。摘要在远端执行，可以和本地 GPU OCR 同时运行。两份缓存齐全后再编码。
 
-```bash
-CUDA_VISIBLE_DEVICES=0 bash run.sh serve-generation
-CUDA_VISIBLE_DEVICES=0 bash run.sh serve-ocr                 # 选用服务式 OCR 时启动
-```
-
-Qwen4 FP8 按官方 vLLM recipe 安装支持 Qwen4 的构建，例如该 recipe 提供的 Qwen4 镜像或 nightly wheel。脚本传入 `qwen4` reasoning parser 和 `--trust-remote-code`。部署参数直接写在 `server.sh` 中。摘要客户端默认连接 `http://127.0.0.1:8000/v1`，指定 Qwen4 模型 ID，并传入 `reasoning_effort=none`。[Qwen4 部署 recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B)
-
-OCR 默认用 `PaddleOCRVL(pipeline_version="v1.8")` 直接执行，使用官方 Paddle 推理权重。布局组件负责 OCR 的阅读顺序和表格解析，图表识别使用同一个 VL 识别器，页面检索使用输出的 Markdown。选用服务式 OCR 时，在官方 PaddleOCR v1.8 vLLM 环境启动 `serve-ocr`，在 OCR 客户端环境运行 `prepare --stage ocr --ocr-url http://127.0.0.1:8118/v1`。客户端仍加载 `PP-DocLayoutV4`，服务端读取 `server_ocr.sh` 中指定的 vLLM 兼容权重目录。切换 OCR 后端时，为 `prepare` 和 `encode` 选用同一个新的 `--prepared` 目录，并在该目录生成摘要和 OCR。[PaddleOCR-VL-1.8 官方运行说明](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [PP-DocLayoutV4 官方权重](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4)
+OCR 默认用 `PaddleOCRVL(pipeline_version="v1.8")` 直接执行，使用官方 Paddle 推理权重。布局组件负责 OCR 的阅读顺序和表格解析，图表识别使用同一个 VL 识别器，页面检索使用输出的 Markdown。选用服务式 OCR 时，在官方 PaddleOCR v1.8 vLLM 环境运行 `bash run.sh serve-ocr`，在 OCR 客户端环境运行 `bash run.sh prepare --stage ocr --ocr-url http://127.0.0.1:8118/v1`。客户端加载 `PP-DocLayoutV4`，服务端从 `model/PaddleOCR-VL-1.8/` 读取 vLLM 兼容权重。切换 OCR 后端时，为 `prepare` 和 `encode` 选用同一个新的 `--prepared` 目录，并在该目录生成摘要和 OCR。[PaddleOCR-VL-1.8 官方运行说明](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [PP-DocLayoutV4 官方权重](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4)
 
 ## 准备、编码和检索
 
 `--embedding-model-name` 选择视觉路，`--text-embedding-model-name` 选择文本路。省略后者时，两路使用同一个模型实例并分别执行查询编码。`bash run.sh --help` 列出 Qwen/Qwen、Jina/Jina、Qwen/Jina 和 Jina/Qwen 四种组合，按视觉路在前的顺序书写。
 
 ```bash
-# 启动 Qwen4 服务后，在 `.venv/retrieval` 环境生成摘要
+# 在带有 httpx、Pillow、PyArrow 和 PyMuPDF 的环境生成摘要
+read -rsp 'AutoDL API key: ' AUTODL_API_KEY
+printf '\n'
+export AUTODL_API_KEY
 bash run.sh prepare --dataset-name mmdocir --stage summary
-# 释放 Qwen4 占用的 GPU 后，在 `.venv/ocr` 环境执行 OCR
+# 在 OCR 环境执行 PaddleOCR
 bash run.sh prepare --dataset-name mmdocir --stage ocr
 # 回到 `.venv/retrieval`，以视觉 Qwen、文本 Jina 为例
 bash run.sh encode --dataset-name mmdocir \
@@ -106,7 +87,9 @@ bash run.sh retrieve-fusion --dataset-name mmdocir \
   --embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4
 ```
 
-每套数据的摘要与 OCR 可供四种编码组合复用。DocScope 默认 `--split test`。ViDoRe 默认运行全部本地子集，可用 `--subset finance_en --language english` 选定子集和查询语言。准备、编码和检索阶段使用相同的数据集选择。快速验证可给每步统一加 `--limit 3 --output output/smoke`。需要在同一环境执行两种准备任务时，可用 `--stage both`，运行环境需具备 OCR 依赖且 Qwen4 服务可用。缓存按每页原图哈希复用。
+每套数据的摘要与 OCR 可供四种编码组合复用。DocScope 默认 `--split test`。ViDoRe 默认运行全部本地子集，可用 `--subset finance_en --language english` 选定子集和查询语言。准备、编码和检索阶段使用相同的数据集选择。快速验证可给每步统一加 `--limit 3 --output output/smoke`，其中 `--limit` 限制查询条数，每条查询覆盖的页面仍会全部处理。需要在同一环境执行两种准备任务时，可用 `--stage both`，运行环境需具备 OCR 依赖和摘要服务访问权限。缓存按每页原图哈希复用。
+
+DocScope 的摘要阶段使用 `--split all` 且没有查询条数限制时，会覆盖 dev、test 标注中的全部 PDF。API 输出截断时会逐步提高单页 token 预算。缓存只写入正常结束且正文非空的摘要。多次重试后仍缺摘要的页会记录在日志中，重跑时会继续补齐这些页。
 
 `output/prepared/<数据集>/` 保存逐页摘要和 OCR。编码器核对文本产物与原始图像对应，并在 `output/retriever/<数据集>/<编码器组合>/encode/embeddings.npz` 写入视觉查询 `queries`、文本查询 `text_queries`、页面文本 `texts`、页面图像 `images`，以及查询和页面 ID、模型与文本来源。检索读取同一个 `.npz`，只要求每路的查询和页面向量维度一致。可用 `--embeddings` 指定文件。旧三文件归档可用 `encode` 重建，已有摘要与 OCR 缓存可以复用。跨主机使用同一份归档时可加 `--allow-moved-archive`。[Qwen 图像编码](https://huggingface.co/Qwen/Qwen3-VL-Embedding-8B/blob/main/scripts/qwen3_vl_embedding.py) · [Jina 编码](https://huggingface.co/jinaai/jina-embeddings-v4)
 

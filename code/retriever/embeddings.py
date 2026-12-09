@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from utils import archive_selection, atomic_output, embeddings_path, query_key
-
-from . import OCR_MODEL, SUMMARY_MODEL
+from common.files import atomic_output
+from common.pages import OCR_MODEL, SUMMARY_MODEL, query_key
+from common.paths import dataset_folder, dataset_root, retrieval_dir
 
 REQUIRED_FIELDS = {
     "selection", "text_model", "text_sources", "query_ids", "query_keys", "page_ids",
@@ -23,8 +23,13 @@ class Embeddings:
     images: np.ndarray
 
 
+def archive_selection(args):
+    directory = dataset_root(args)
+    return [dataset_folder(args).as_posix(), str(directory.resolve()), args.embedding_model_name]
+
+
 def archive_path(args):
-    path = embeddings_path(args)
+    path = args.embeddings or retrieval_dir(args) / "encode" / "embeddings.npz"
     if path.is_dir() or path.suffix.lower() != ".npz":
         raise ValueError("Pass an embedding .npz file to --embeddings.")
     return path
@@ -60,7 +65,7 @@ def load_embeddings(args, queries, *, allow_moved_archive=False):
             raise ValueError(f"Missing fields in {path}: {', '.join(sorted(missing))}. Re-run encode.")
         selection = saved["selection"].tolist()
         if saved["text_sources"].tolist() != [SUMMARY_MODEL, OCR_MODEL]:
-            raise ValueError(f"Text preparation sources do not match at {path}")
+            raise ValueError(f"Expected AutoDL and PaddleOCR text sources at {path}. Re-run encode.")
         text_model = args.text_embedding_model_name or args.embedding_model_name
         if saved["text_model"].tolist() != text_model:
             raise ValueError(f"Text encoder does not match at {path}")

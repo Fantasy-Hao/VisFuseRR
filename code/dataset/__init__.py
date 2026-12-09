@@ -3,7 +3,8 @@
 import argparse
 from pathlib import Path
 
-from utils import ROOT, dataset_root, positive_int
+from common.paths import ROOT, dataset_root
+from common.runtime import positive_int
 
 from .docscope import DocScope, SPLITS
 from .longdocurl import LongDocURL
@@ -38,8 +39,9 @@ def dataset_from_args(args):
         raise ValueError("--split applies to DocScope")
     if name != "vidore_v3" and (subset is not None or language is not None):
         raise ValueError("--subset and --language apply to ViDoRe V3")
+    adapter = DATASETS[name]
     if name == "vidore_v3":
-        return ViDoReV3(root, subset=subset, language=language)
+        return adapter(root, subset=subset, language=language)
     if name == "docscope":
-        return DocScope(root, split=args.split or "test")
-    return DATASETS[name](root)
+        return adapter(root, split=args.split or "test")
+    return adapter(root)

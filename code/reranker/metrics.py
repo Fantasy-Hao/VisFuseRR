@@ -2,8 +2,8 @@
 
 from statistics import mean
 
+from common.pages import is_normalized_box
 from retriever.metrics import evaluate as evaluate_ranking
-from utils import is_normalized_box
 
 
 def evaluate(queries, before, results):

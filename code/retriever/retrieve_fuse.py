@@ -4,9 +4,9 @@ from functools import partial
 
 import numpy as np
 
-from utils import retrieval_dir
+from common.paths import retrieval_dir
 
-from .retrieve import retrieval_parser, run_cli, run_retrieval
+from .search import retrieval_parser, run_cli, run_retrieval
 
 
 IMAGE_WEIGHT = 0.60

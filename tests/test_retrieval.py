@@ -1,19 +1,42 @@
 import math
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
 
+from common.files import write_json
+from common.pages import OCR_MODEL, SUMMARY_MODEL, candidate_span, load_page_text
 from dataset import parser
 from retriever.embeddings import load_embeddings, save_embeddings
 from retriever.metrics import query_metrics
-from retriever.retrieve import candidate_pool, score_queries
-from utils import candidate_span
+from retriever.search import candidate_pool, score_queries
 
 
 class RetrievalTests(unittest.TestCase):
+    def test_prepared_page_keeps_summary_and_ocr_separate(self):
+        with TemporaryDirectory() as directory:
+            args = parser("test").parse_args(["--output", directory])
+            root = args.output / "prepared" / "mmdocir"
+            binary = b"page image"
+            digest = sha256(binary).hexdigest()
+            for stage, model, text in (("summary", SUMMARY_MODEL, "Summary"), ("ocr", OCR_MODEL, "")):
+                settings = {"dataset": "mmdocir", "model": model}
+                write_json(root / stage / "settings.json", settings)
+                record = {"page_uid": 7, "image_sha256": digest, "settings": settings, "text": text}
+                write_json(root / stage / "7.json", record)
+
+            page = load_page_text(args, [7])[7]
+            self.assertEqual((page.summary, page.ocr), ("Summary", ""))
+            page.verify_image(7, binary)
+            with self.assertRaisesRegex(ValueError, "different image"):
+                page.verify_image(7, b"changed image")
+            write_json(root / "ocr" / "7.json", {**record, "image_sha256": "different"})
+            with self.assertRaisesRegex(ValueError, "mismatched source images"):
+                load_page_text(args, [7])
+
     def test_mixed_dimensions_and_shuffled_page_rows(self):
         dataset = SimpleNamespace(candidate_ids=candidate_span)
         query = {"qid": 0, "query": "total revenue", "cand_span": [5, 6]}

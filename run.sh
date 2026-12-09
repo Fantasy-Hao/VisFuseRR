@@ -6,9 +6,8 @@ usage() {
   cat <<'HELP'
 Usage: bash run.sh COMMAND [OPTIONS]
 
-  serve-generation    Start the local page summary service
   serve-ocr           Start the optional OCR recognition service
-  prepare             Generate page summaries and/or OCR Markdown
+  prepare             Generate AutoDL page summaries and/or OCR Markdown
   encode              Encode queries, images and page text into an NPZ archive
   retrieve            Search with Dense GQR (aliases: retrieve-dense-gqr, retrieve-gqr)
   retrieve-fusion     Search with the fusion baselines
@@ -49,26 +48,67 @@ run_module() {
   PYTHONPATH="code${PYTHONPATH:+$separator$PYTHONPATH}" exec python -m "$module" "$@"
 }
 
+serve_model() {
+  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 exec vllm serve "$@"
+}
+
+serve_ocr() {
+  serve_model ./model/PaddleOCR-VL-1.8 \
+    --served-model-name PaddleOCR-VL-1.8-0.9B \
+    --host 127.0.0.1 --port 8118 \
+    --trust-remote-code --max-num-batched-tokens 16384 \
+    --no-enable-prefix-caching --mm-processor-cache-gb 0 "$@"
+}
+
+serve_listwise() {
+  case "${1:-}" in
+    -h|--help)
+      printf '%s\n' 'Start the local FP8 vLLM service.' \
+        'QWEN38_MODEL_DIR overrides the weights directory. QWEN38_PORT defaults to 8000.'
+      return
+      ;;
+  esac
+  if (( $# > 0 )); then
+    printf 'Usage: bash run.sh serve\n' >&2
+    return 2
+  fi
+
+  local model_dir="${QWEN38_MODEL_DIR:-model/Qwen3.8-27B-FP8}"
+  if [[ -z "${QWEN38_MODEL_DIR:-}" && ! -d "$model_dir" && -d Qwen3.8-27B-FP8 ]]; then
+    model_dir=Qwen3.8-27B-FP8
+  fi
+
+  export OMP_NUM_THREADS=8
+  serve_model "$model_dir" \
+    --served-model-name Qwen/Qwen3.8-27B-FP8 \
+    --host 127.0.0.1 --port "${QWEN38_PORT:-8000}" \
+    --dtype bfloat16 --tensor-parallel-size 1 --gpu-memory-utilization 0.95 \
+    --max-model-len 131072 --max-num-seqs 2 \
+    --enable-chunked-prefill --max-num-batched-tokens 8192 \
+    --limit-mm-per-prompt '{"image":10,"video":0}' \
+    --generation-config vllm --reasoning-parser qwen3
+}
+
 command="${1:-help}"
 if (( $# > 0 )); then
   shift
 fi
 case "$command" in
-  prepare)    run_module retriever.prepare "$@" ;;
-  encode)     run_module retriever.encode "$@" ;;
+  prepare) run_module retriever.prepare "$@" ;;
+  encode) run_module retriever.encode "$@" ;;
   retrieve|retrieve-dense-gqr|retrieve-gqr) run_module retriever.retrieve_gqr "$@" ;;
   retrieve-fusion) run_module retriever.retrieve_fuse "$@" ;;
-  serve-generation) exec bash server.sh "$@" ;;
-  serve-ocr) exec bash server_ocr.sh "$@" ;;
-  pointwise)  run_module reranker.pointwise "$@" ;;
-  serve)     exec bash code/reranker/run_listwise.sh serve "$@" ;;
+  serve-ocr) serve_ocr "$@" ;;
+  pointwise) run_module reranker.pointwise "$@" ;;
+  serve) serve_listwise "$@" ;;
   listwise)
     if [[ "${1:-}" == serve ]]; then
-      exec bash code/reranker/run_listwise.sh "$@"
+      serve_listwise "${@:2}"
+    else
+      run_module reranker.listwise "$@"
     fi
-    run_module reranker.listwise "$@"
     ;;
-  rerank)     run_module reranker.evaluate "$@" ;;
+  rerank) run_module reranker.evaluate "$@" ;;
   help|-h|--help) usage ;;
   *)
     printf 'Unknown command: %s\n' "$command" >&2

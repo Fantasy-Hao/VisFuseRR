@@ -1,18 +1,19 @@
 """Shared candidate loading and inference for page reranking."""
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
 from urllib.parse import quote
 
+from common.files import iter_jsonl, write_jsonl
+from common.pages import group_candidates, ordered_page_images, query_key
+from common.paths import experiment_folder, retrieval_dir
+from common.runtime import positive_int, report_progress
 from dataset import dataset_from_args, parser
 from retriever import CANDIDATES_FILENAME, DENSE_GQR_DIR
-from retriever.model import encoder_options
-from utils import (
-    experiment_folder, group_candidates, iter_jsonl, ordered_page_images, parallel_map,
-    positive_int, query_key, report_progress, retrieval_dir, write_json,
-)
+from retriever.encode import encoder_options
 
 
 def rerank_parser(description, *, topk=10):
@@ -90,6 +91,15 @@ def rerank_document_inputs(dataset, queries, rankings):
         next(images, None)
 
 
+def _parallel_map(executor, function, items, buffer_size):
+    """Preserve input order and limit the number of items retained in memory."""
+    items = iter(items)
+    pending = deque(executor.submit(function, item) for item in islice(items, buffer_size))
+    while pending:
+        yield pending.popleft().result()
+        pending.extend(executor.submit(function, item) for item in islice(items, 1))
+
+
 def collect_results(rows, checkpoint, label, count):
     results = []
     fallbacks = reused = 0
@@ -146,16 +156,16 @@ def infer(args, open_ranker, *, method, model_name, workers=1):
             results = collect_results(map(rank_query, inputs), checkpoint, label, count)
         else:
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                rows = parallel_map(executor, rank_query, inputs, workers)
+                rows = _parallel_map(executor, rank_query, inputs, workers)
                 results = collect_results(rows, checkpoint, label, count)
 
         results.sort(key=lambda row: row["qid"])
         query_keys = {query["qid"]: query_key(query) for query in queries}
         scores_path = output_dir / "rerank_scores.jsonl"
-        write_json(scores_path, (
+        write_jsonl(scores_path, (
             {**row, "query_key": query_keys[row["qid"]], "retrieval_ranking": before[row["qid"]]}
             for row in results
-        ), jsonl=True)
+        ))
     print(f"Saved reranker inference to {scores_path}", flush=True)
     failures = sum("api_error" in row for row in results)
     if failures:

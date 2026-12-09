@@ -3,11 +3,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
+from common.files import exclusive_output, read_jsonl, write_jsonl
+from common.pages import candidate_span, query_key
 from reranker.checkpoint import Checkpoint
 from reranker.evaluate import baseline_rankings, pointwise_ranking
-from reranker.listwise_model import Qwen38Listwise
+from reranker.listwise import Qwen38Listwise
 from reranker.pipeline import rerank_document_inputs
-from utils import candidate_span, exclusive_output, query_key, read_jsonl, write_json
 
 
 class RerankingTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class RerankingTests(unittest.TestCase):
         dataset = SimpleNamespace(candidate_ids=candidate_span)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "candidates.jsonl"
-            write_json(path, [{**query, "candidates": [{"page_uid": uid} for uid in baseline]}], jsonl=True)
+            write_jsonl(path, [{**query, "candidates": [{"page_uid": uid} for uid in baseline]}])
             args = SimpleNamespace(method="pointwise", topk=None, candidates=path)
             current = {**row, "retrieval_ranking": baseline, "query_key": query_key(query)}
             for saved in (row, current):

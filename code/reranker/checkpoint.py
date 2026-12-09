@@ -43,11 +43,12 @@ class Checkpoint:
 
     def save(self, key, result):
         qid = result["qid"]
-        if "api_error" not in result and (key, qid) in self.saved:
+        success = "api_error" not in result
+        if success and (key, qid) in self.saved:
             return
         row = {**result, "request_key": key}
         self.pending.append((json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
-        if "api_error" not in result:
+        if success:
             self.results[key] = {field: value for field, value in result.items() if field != "qid"}
             self.saved.add((key, qid))
         if len(self.pending) == self.batch_size:

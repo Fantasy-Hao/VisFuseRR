@@ -1,20 +1,119 @@
-"""Encode page images, prepared text and queries in batches."""
+"""Encode queries and pages in batches with local embedding models."""
 
 from contextlib import closing
-from hashlib import sha256
 from itertools import islice
 from pathlib import Path
 
 import numpy as np
 
+from common.pages import load_page_text, open_rgb, ordered_page_images, selected_pages
+from common.paths import ROOT, dataset_folder
+from common.runtime import IMAGE_SIZE, local_device, local_options, report_progress
 from dataset import dataset_from_args, parser
-from utils import (
-    ROOT, dataset_folder, local_options, open_rgb, ordered_page_images, report_progress,
-)
 
 from .embeddings import archive_path, save_embeddings
-from .model import EMBEDDERS, encoder_options
-from .prepare import page_text, prepared_dir, selected_pages
+
+
+MAX_LENGTH = 8192
+INSTRUCTION = "Represent the user's input."
+
+
+class Qwen3VLEmbedding:
+    def __init__(self, model_path, device):
+        import torch
+        from transformers import Qwen3VLModel, Qwen3VLProcessor
+
+        self.torch = torch
+        self.device, dtype = local_device(device)
+        self.processor = Qwen3VLProcessor.from_pretrained(
+            model_path, local_files_only=True, padding_side="right",
+        )
+        model, info = Qwen3VLModel.from_pretrained(
+            model_path, local_files_only=True, use_safetensors=True,
+            # Qwen saves the backbone under "model." in its embedding checkpoints.
+            key_mapping={r"^model\.": ""},
+            dtype=dtype, attn_implementation="sdpa", output_loading_info=True,
+        )
+        if info["missing_keys"]:
+            raise ValueError(f"Incomplete embedding checkpoint: {info['missing_keys'][:5]}")
+        self.model = model.to(self.device).eval()
+
+    def encode_batch(self, items, role):
+        from qwen_vl_utils import process_vision_info
+
+        conversations = [
+            [
+                {"role": "system", "content": [{"type": "text", "text": INSTRUCTION}]},
+                {"role": "user", "content": [
+                    {**item, "min_pixels": IMAGE_SIZE["shortest_edge"], "max_pixels": IMAGE_SIZE["longest_edge"]}
+                    if item["type"] == "image" else item
+                ]},
+            ]
+            for item in items
+        ]
+        text = self.processor.apply_chat_template(
+            conversations, add_generation_prompt=True, tokenize=False,
+        )
+        images, _, vision_options = process_vision_info(
+            conversations, image_patch_size=16, return_video_metadata=True, return_video_kwargs=True,
+        )
+        inputs = self.processor(
+            text=text, images=images, do_resize=False,
+            padding=True, padding_side="right", truncation=True, max_length=MAX_LENGTH,
+            return_tensors="pt", **vision_options,
+        ).to(self.device)
+
+        torch = self.torch
+        with torch.inference_mode():
+            hidden = self.model(**inputs, use_cache=False).last_hidden_state
+            mask = inputs.attention_mask
+            last = mask.shape[1] - mask.flip(dims=(1,)).long().argmax(dim=1) - 1
+            pooled = hidden[torch.arange(len(items), device=self.device), last].float()
+            vectors = torch.nn.functional.normalize(pooled, dim=-1).cpu().numpy()
+        return vectors
+
+
+class JinaEmbeddingsV4:
+    def __init__(self, model_path, device):
+        import torch
+        from transformers import AutoModel
+
+        self.torch = torch
+        device, dtype = local_device(device)
+        self.model = AutoModel.from_pretrained(
+            str(model_path.resolve()), local_files_only=True, trust_remote_code=True,
+            dtype=dtype, attn_implementation="sdpa", use_safetensors=True,
+        ).to(device).eval()
+
+    def encode_batch(self, items, role):
+        options = {"task": "retrieval", "batch_size": len(items), "return_multivector": False}
+        if role == "image":
+            vectors = self.model.encode_image([item["image"] for item in items], **options)
+        else:
+            vectors = self.model.encode_text(
+                [item["text"] for item in items], prompt_name=role, max_length=MAX_LENGTH, **options,
+            )
+        if not isinstance(vectors, self.torch.Tensor):
+            vectors = self.torch.stack(vectors)
+        return self.torch.nn.functional.normalize(vectors.detach().float(), dim=-1).cpu().numpy()
+
+
+DEFAULT_EMBEDDER = "Qwen3-VL-Embedding-8B"
+EMBEDDERS = {
+    DEFAULT_EMBEDDER: Qwen3VLEmbedding,
+    "jina-embeddings-v4": JinaEmbeddingsV4,
+}
+
+
+def encoder_options(cli):
+    cli.add_argument(
+        "--embedding-model-name", "--visual-embedding-model-name", choices=EMBEDDERS,
+        default=DEFAULT_EMBEDDER, help=f"Visual retrieval encoder (default: {DEFAULT_EMBEDDER})",
+    )
+    cli.add_argument(
+        "--text-embedding-model-name", choices=EMBEDDERS,
+        help="Text retrieval encoder (defaults to the visual encoder)",
+    )
 
 
 def encode_items(model, items, batch_size, role, label, count):
@@ -42,11 +141,10 @@ def encode_items(model, items, batch_size, role, label, count):
     return encoded
 
 
-def image_inputs(dataset, page_ids, hashes):
-    with closing(ordered_page_images(dataset, page_ids)) as images:
+def image_inputs(dataset, pages):
+    with closing(ordered_page_images(dataset, pages)) as images:
         for uid, binary in images:
-            if sha256(binary).hexdigest() != hashes[uid]:
-                raise ValueError(f"Prepared text for page {uid} belongs to a different image. Rebuild the page cache.")
+            pages[uid].verify_image(uid, binary)
             yield {"type": "image", "image": open_rgb(binary)}
 
 
@@ -57,8 +155,7 @@ def encode(args):
     queries, _ = dataset.load(args.limit)
     if not queries:
         raise ValueError("No queries selected for encoding")
-    page_ids = selected_pages(dataset, queries)
-    texts, hashes = page_text(prepared_dir(args), page_ids, dataset_folder(args).as_posix())
+    pages = load_page_text(args, selected_pages(dataset, queries))
     visual_name = args.embedding_model_name
     text_name = args.text_embedding_model_name or visual_name
     visual_path = args.embedding_model or ROOT / "model" / visual_name
@@ -71,20 +168,25 @@ def encode(args):
     print(f"Loading visual encoder {visual_name}", flush=True)
     embedder = EMBEDDERS[visual_name](visual_path, args.device)
     visual_queries = encode_queries(embedder, "Visual queries")
-    with closing(image_inputs(dataset, page_ids, hashes)) as images:
-        image_vectors = encode_items(embedder, images, args.batch_size, "image", "Page images", len(page_ids))
+    with closing(image_inputs(dataset, pages)) as images:
+        image_vectors = encode_items(embedder, images, args.batch_size, "image", "Page images", len(pages))
     if text_name != visual_name or text_path.resolve() != visual_path.resolve():
         del embedder
         print(f"Loading text encoder {text_name}", flush=True)
         embedder = EMBEDDERS[text_name](text_path, args.device)
     text_queries = encode_queries(embedder, "Text queries")
-    text_inputs = ({"type": "text", "text": texts[uid]} for uid in page_ids)
-    text_vectors = encode_items(embedder, text_inputs, args.batch_size, "passage", "Page text", len(page_ids))
+    text_inputs = (
+        {"type": "text", "text": f"# Page summary\n{page.summary}\n\n# Page OCR\n{page.ocr}"}
+        for page in pages.values()
+    )
+    text_vectors = encode_items(embedder, text_inputs, args.batch_size, "passage", "Page text", len(pages))
     if visual_queries.shape[1] != image_vectors.shape[1] or text_queries.shape[1] != text_vectors.shape[1]:
         raise ValueError("Query and page dimensions disagree within a retrieval modality")
 
-    save_embeddings(args, queries, page_ids, visual_queries=visual_queries, text_queries=text_queries,
-                    texts=text_vectors, images=image_vectors)
+    save_embeddings(
+        args, queries, list(pages), visual_queries=visual_queries, text_queries=text_queries,
+        texts=text_vectors, images=image_vectors,
+    )
     print(f"Saved embeddings to {path}", flush=True)
 
 

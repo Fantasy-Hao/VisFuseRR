@@ -7,10 +7,11 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from utils import positive_int, retrieval_dir
+from common.paths import retrieval_dir
+from common.runtime import positive_int
 
 from . import DENSE_GQR_DIR
-from .retrieve import retrieval_parser, run_cli, run_retrieval
+from .search import retrieval_parser, run_cli, run_retrieval
 
 METHOD = "Dense GQR"
 BATCH_SIZE = 32

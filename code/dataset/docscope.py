@@ -6,10 +6,8 @@ from contextlib import contextmanager
 
 import pymupdf
 
-from utils import (
-    RENDER_DPI, candidate_span, normalize_box,
-    render_pages, report_progress, selected_pdf_pages,
-)
+from common.pages import RENDER_DPI, candidate_span, normalize_box, pdf_text, render_pages, selected_pdf_pages
+from common.runtime import report_progress
 
 SPLITS = ("dev", "test", "test-unseen", "all")
 
@@ -21,6 +19,7 @@ class DocScope:
         self.pdf_dir = root / "pdfs"
         with (root / "benchmark.json").open(encoding="utf-8-sig") as stream:
             entries = json.load(stream)
+        self.annotated_documents = tuple(dict.fromkeys(item["pdf"]["doc_id_str"] for item in entries))
         source_split = "test" if split == "test-unseen" else split
         excluded_docs = (
             {item["pdf"]["doc_id_str"] for item in entries if item["split"] == "dev"}
@@ -81,12 +80,25 @@ class DocScope:
                         )
                     queries[qid] = query
                 if include_ocr:
-                    texts.update((uid, page.get_text("text", sort=True)) for uid, page in enumerate(document, start))
+                    texts.update(pdf_text(document, start))
                 documents[doc_id] = (start, end)
                 start = end
             report_progress(label, completed, count, every=10)
         self.documents = documents
         return queries, texts
+
+    def include_remaining_documents(self):
+        """Append PDFs without selected queries while preserving existing page IDs."""
+        start = next(reversed(self.documents.values()))[1]
+        first = start
+        for doc_id in self.annotated_documents:
+            if doc_id in self.documents:
+                continue
+            with self.open_pdf(doc_id) as document:
+                end = start + len(document)
+            self.documents[doc_id] = (start, end)
+            start = end
+        return range(first, start)
 
     @staticmethod
     def evidence_boxes(item, document, start, dimensions):

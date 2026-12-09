@@ -7,16 +7,16 @@ from zipfile import BadZipFile
 
 import numpy as np
 
+from common.files import atomic_output, write_json, write_json_line
+from common.pages import group_candidates
+from common.paths import dataset_folder, results_dir
+from common.runtime import positive_int, report_progress
 from dataset import dataset_from_args, parser
-from utils import (
-    atomic_output, dataset_folder, embeddings_path, group_candidates, positive_int,
-    report_progress, results_dir, write_json, write_json_line,
-)
 
 from . import CANDIDATES_FILENAME
-from .embeddings import load_embeddings
+from .embeddings import archive_path, load_embeddings
+from .encode import encoder_options
 from .metrics import KS, evaluate
-from .model import encoder_options
 
 QUERY_BATCH_SIZE = 64
 
@@ -112,7 +112,7 @@ def load_search_inputs(args):
     queries, _ = dataset.load(args.limit)
     if not queries:
         raise ValueError("No queries selected for retrieval")
-    print(f"Loading embeddings for {len(queries)} queries from {embeddings_path(args)}", flush=True)
+    print(f"Loading embeddings for {len(queries)} queries from {archive_path(args)}", flush=True)
     embeddings = load_embeddings(args, queries, allow_moved_archive=args.allow_moved_archive)
     return dataset, queries, embeddings
 
@@ -194,6 +194,6 @@ def run_cli(cli, run, argv):
     try:
         run(args)
     except (BadZipFile, EOFError) as error:
-        cli.error(f"Cannot read embeddings from {embeddings_path(args)}: {error}")
+        cli.error(f"Cannot read embeddings from {archive_path(args)}: {error}")
     except (OSError, ValueError) as error:
         cli.error(str(error))
