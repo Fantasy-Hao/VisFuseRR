@@ -8,6 +8,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
+def read_record(path):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            record = json.load(stream)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(record, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return record
+
+
 def iter_jsonl(path):
     with path.open(encoding="utf-8-sig") as stream:
         for number, line in enumerate(stream, 1):

@@ -4,9 +4,10 @@
 __pycache__/
 *.pyc
 data/
+logs/
+model/
 output/
 results/
-model/
 temp/
 tests/
 ms-swift

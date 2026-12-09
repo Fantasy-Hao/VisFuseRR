@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from common.files import atomic_output
-from common.pages import OCR_MODEL, SUMMARY_MODEL, query_key
-from common.paths import dataset_folder, dataset_root, retrieval_dir
+from common.pages import query_key, text_sources
+from common.paths import dataset_folder, dataset_root, retrieval_dir, text_mode
 
 REQUIRED_FIELDS = {
     "selection", "text_model", "text_sources", "query_ids", "query_keys", "page_ids",
@@ -42,7 +42,7 @@ def save_embeddings(args, queries, page_ids, *, visual_queries, text_queries, te
             stream,
             selection=archive_selection(args),
             text_model=args.text_embedding_model_name or args.embedding_model_name,
-            text_sources=[SUMMARY_MODEL, OCR_MODEL],
+            text_sources=text_sources(text_mode(args)),
             query_ids=[query["qid"] for query in queries],
             query_keys=[query_key(query) for query in queries],
             page_ids=page_ids,
@@ -64,8 +64,9 @@ def load_embeddings(args, queries, *, allow_moved_archive=False):
         if missing := REQUIRED_FIELDS.difference(saved.files):
             raise ValueError(f"Missing fields in {path}: {', '.join(sorted(missing))}. Re-run encode.")
         selection = saved["selection"].tolist()
-        if saved["text_sources"].tolist() != [SUMMARY_MODEL, OCR_MODEL]:
-            raise ValueError(f"Expected AutoDL and PaddleOCR text sources at {path}. Re-run encode.")
+        mode = text_mode(args)
+        if saved["text_sources"].tolist() != text_sources(mode):
+            raise ValueError(f"Text sources in {path} do not match --text-mode {mode}. Re-run encode.")
         text_model = args.text_embedding_model_name or args.embedding_model_name
         if saved["text_model"].tolist() != text_model:
             raise ValueError(f"Text encoder does not match at {path}")

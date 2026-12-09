@@ -1,9 +1,20 @@
 """Command-line options, model runtime settings and progress reporting."""
 
 import argparse
+import os
+from pathlib import Path
 from urllib.parse import urlsplit
 
 IMAGE_SIZE = {"shortest_edge": 4 * 32 * 32, "longest_edge": 1800 * 32 * 32}
+
+
+def load_env_file(path):
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, separator, value = line.strip().partition("=")
+        if separator and name and not name.startswith("#"):
+            os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
 
 
 def positive_int(value):

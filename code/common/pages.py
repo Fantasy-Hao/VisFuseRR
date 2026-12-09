@@ -12,11 +12,14 @@ from operator import itemgetter
 
 from PIL import Image
 
-from .paths import dataset_folder
+from .files import read_record
+from .paths import DEFAULT_TEXT_MODE, dataset_folder, prepared_dir
 
 RENDER_DPI = 144
 SUMMARY_MODEL = "DeepSeek-V4.1-Flash-1017"
 OCR_MODEL = "PaddleOCR-VL-1.8-0.9B"
+TEXT_STAGES = {"vlm": ("summary",), "ocr": ("ocr",), DEFAULT_TEXT_MODE: ("summary", "ocr")}
+STAGE_MODELS = {"summary": SUMMARY_MODEL, "ocr": OCR_MODEL}
 
 
 def open_rgb(binary):
@@ -114,8 +117,8 @@ def query_key(query):
 
 @dataclass(frozen=True, slots=True)
 class PageText:
-    summary: str
-    ocr: str
+    summary: str | None
+    ocr: str | None
     image_sha256: str
 
     def verify_image(self, uid, binary):
@@ -123,23 +126,22 @@ class PageText:
             raise ValueError(f"Prepared text for page {uid} belongs to a different image. Rebuild the page cache.")
 
 
-def prepared_dir(args):
-    return getattr(args, "prepared", None) or args.output / "prepared" / dataset_folder(args)
+BACKEND_SETTINGS = ("max_tokens", "endpoint")
 
 
-def read_record(path):
-    if not path.is_file():
-        return {}
-    record = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(record, dict):
-        raise ValueError(f"Expected a JSON object in {path}")
-    return record
+def same_settings(saved, settings):
+    def relevant(values):
+        if not isinstance(values, dict):
+            return None
+        return {key: value for key, value in values.items() if key not in BACKEND_SETTINGS}
+
+    return relevant(saved) == relevant(settings)
 
 
 def cached_text(record, uid, settings):
     text = record.get("text")
     if (
-        record.get("page_uid") != uid or record.get("settings") != settings
+        record.get("page_uid") != uid or not same_settings(record.get("settings"), settings)
         or not isinstance(text, str) or not record.get("image_sha256")
         or (settings["model"] == SUMMARY_MODEL and not text.strip())
     ):
@@ -147,31 +149,39 @@ def cached_text(record, uid, settings):
     return text
 
 
-def load_page_text(args, page_ids):
-    """Load both cached text sources for the requested page IDs."""
+def text_sources(mode):
+    return [STAGE_MODELS[stage] for stage in TEXT_STAGES[mode]]
+
+
+def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE):
+    """Load the requested text sources by page ID. Unselected sources are None."""
     directory = prepared_dir(args)
-    summary_dir, ocr_dir = directory / "summary", directory / "ocr"
-    summary_settings = read_record(summary_dir / "settings.json")
-    ocr_settings = read_record(ocr_dir / "settings.json")
-    if (summary_settings.get("model"), ocr_settings.get("model")) != (SUMMARY_MODEL, OCR_MODEL):
-        raise ValueError(
-            f"Missing AutoDL summary or PaddleOCR preparation in {directory}. Run bash run.sh prepare first."
-        )
     dataset = dataset_folder(args).as_posix()
-    if summary_settings.get("dataset") != dataset or ocr_settings.get("dataset") != dataset:
-        raise ValueError(f"Prepared text in {directory} belongs to a different dataset selection")
+    summary_dir = directory / "summary"
+    ocr_dir = getattr(args, "ocr_dir", None) or directory / "ocr"
+    stage_dirs = {"summary": summary_dir, "ocr": ocr_dir}
+    stages = {}
+    for stage in TEXT_STAGES[mode]:
+        target = stage_dirs[stage]
+        settings = read_record(target / "settings.json")
+        if settings.get("model") != STAGE_MODELS[stage]:
+            raise ValueError(f"Missing {stage} preparation in {target}. Run bash run.sh prepare --stage {stage}.")
+        if settings.get("dataset") != dataset:
+            raise ValueError(f"Prepared text in {target} belongs to a different dataset selection")
+        stages[stage] = target, settings
 
     pages = {}
     for uid in page_ids:
-        filename = f"{uid}.json"
-        summary = read_record(summary_dir / filename)
-        ocr = read_record(ocr_dir / filename)
-        summary_text = cached_text(summary, uid, summary_settings)
-        ocr_text = cached_text(ocr, uid, ocr_settings)
-        if summary_text is None or ocr_text is None:
-            raise ValueError(f"Page {uid} has incomplete preparation in {directory}")
-        digest = summary["image_sha256"]
-        if digest != ocr["image_sha256"]:
-            raise ValueError(f"Page {uid} has mismatched source images in {directory}")
-        pages[uid] = PageText(summary_text, ocr_text, digest)
+        texts = {}
+        digest = None
+        for stage, (target, settings) in stages.items():
+            record = read_record(target / f"{uid}.json")
+            text = cached_text(record, uid, settings)
+            if text is None:
+                raise ValueError(f"Page {uid} has incomplete preparation in {target}")
+            if digest is not None and digest != record["image_sha256"]:
+                raise ValueError(f"Page {uid} has mismatched source images in {summary_dir} and {ocr_dir}")
+            texts[stage] = text
+            digest = record["image_sha256"]
+        pages[uid] = PageText(texts.get("summary"), texts.get("ocr"), digest)
     return pages

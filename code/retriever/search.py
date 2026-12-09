@@ -8,8 +8,8 @@ from zipfile import BadZipFile
 import numpy as np
 
 from common.files import atomic_output, write_json, write_json_line
-from common.pages import group_candidates
-from common.paths import dataset_folder, results_dir
+from common.pages import group_candidates, text_sources
+from common.paths import dataset_folder, results_dir, text_mode
 from common.runtime import positive_int, report_progress
 from dataset import dataset_from_args, parser
 
@@ -131,6 +131,7 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
     expected_qids = {query["qid"] for query in queries}
     total_pool_size = 0
     label = "Retrieving queries"
+    mode = text_mode(args)
     report_progress(label, 0, len(queries), every=100)
     metadata = {
         "dataset": dataset_folder(args).as_posix(),
@@ -143,6 +144,8 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
         "topk": args.topk,
         "embedding_model": args.embedding_model_name,
         "text_embedding_model": args.text_embedding_model_name or args.embedding_model_name,
+        "text_mode": mode,
+        "text_sources": text_sources(mode),
     }
     with ExitStack() as stack:
         streams = {

@@ -3,6 +3,11 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_TEXT_MODE = "vlm+ocr"
+
+
+def prepared_dir(args):
+    return getattr(args, "prepared", None) or args.output / "prepared" / dataset_folder(args)
 
 
 def dataset_root(args):
@@ -18,12 +23,19 @@ def retrieval_dir(args):
     return args.output / "retriever" / experiment_folder(args)
 
 
+def text_mode(args):
+    return getattr(args, "text_mode", DEFAULT_TEXT_MODE)
+
+
 def experiment_folder(args):
     visual = args.embedding_model_name
     text = getattr(args, "text_embedding_model_name", None) or visual
     name = embedding_folder(visual)
     if text != visual:
         name += f"__text-{embedding_folder(text)}"
+    mode = text_mode(args)
+    if mode != DEFAULT_TEXT_MODE:
+        name += f"__{mode}"
     return dataset_folder(args) / name
 
 

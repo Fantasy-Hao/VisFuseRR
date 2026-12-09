@@ -10,12 +10,34 @@ import numpy as np
 from common.files import write_json
 from common.pages import OCR_MODEL, SUMMARY_MODEL, candidate_span, load_page_text
 from dataset import parser
-from retriever.embeddings import load_embeddings, save_embeddings
+from retriever.embeddings import archive_path, load_embeddings, save_embeddings
+from retriever.encode import embedding_text, encoder_options
 from retriever.metrics import query_metrics
 from retriever.search import candidate_pool, score_queries
 
 
 class RetrievalTests(unittest.TestCase):
+    def test_single_source_loads_without_the_other_cache(self):
+        cases = (
+            ("vlm", "summary", SUMMARY_MODEL, "Summary", "Summary", None, "Summary"),
+            ("ocr", "ocr", OCR_MODEL, "OCR", None, "OCR", "OCR"),
+            ("ocr", "ocr", OCR_MODEL, "", None, "", "NULL"),
+        )
+        for mode, stage, model, text, summary, ocr, expected in cases:
+            with self.subTest(mode=mode, text=text), TemporaryDirectory() as directory:
+                args = parser("test").parse_args(["--output", directory])
+                cache = args.output / "prepared" / "mmdocir" / stage
+                settings = {"dataset": "mmdocir", "model": model}
+                digest = sha256(b"page image").hexdigest()
+                write_json(cache / "settings.json", settings)
+                write_json(cache / "7.json", {
+                    "page_uid": 7, "image_sha256": digest, "settings": settings, "text": text,
+                })
+
+                page = load_page_text(args, [7], mode=mode)[7]
+                self.assertEqual((page.summary, page.ocr), (summary, ocr))
+                self.assertEqual(embedding_text(page), expected)
+
     def test_prepared_page_keeps_summary_and_ocr_separate(self):
         with TemporaryDirectory() as directory:
             args = parser("test").parse_args(["--output", directory])
@@ -30,12 +52,69 @@ class RetrievalTests(unittest.TestCase):
 
             page = load_page_text(args, [7])[7]
             self.assertEqual((page.summary, page.ocr), ("Summary", ""))
+            self.assertEqual(embedding_text(page), "# Page summary\nSummary\n\n# Page OCR\n")
             page.verify_image(7, binary)
             with self.assertRaisesRegex(ValueError, "different image"):
                 page.verify_image(7, b"changed image")
             write_json(root / "ocr" / "7.json", {**record, "image_sha256": "different"})
             with self.assertRaisesRegex(ValueError, "mismatched source images"):
                 load_page_text(args, [7])
+
+    def test_reuses_ocr_from_another_cache_for_new_summary(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = parser("test").parse_args(["--output", str(root / "summary-v2")])
+            args.ocr_dir = root / "prepared" / "mmdocir" / "ocr"
+            summary_dir = args.output / "prepared" / "mmdocir" / "summary"
+            digest = sha256(b"page image").hexdigest()
+
+            for cache, model, text in (
+                (summary_dir, SUMMARY_MODEL, "Map legend and units"),
+                (args.ocr_dir, OCR_MODEL, "Table row with exact value"),
+            ):
+                settings = {"dataset": "mmdocir", "model": model}
+                write_json(cache / "settings.json", settings)
+                write_json(cache / "7.json", {
+                    "page_uid": 7, "image_sha256": digest, "settings": settings, "text": text,
+                })
+
+            page = load_page_text(args, [7])[7]
+            self.assertEqual(
+                embedding_text(page), "# Page summary\nMap legend and units\n\n# Page OCR\nTable row with exact value",
+            )
+            record = {"page_uid": 7, "image_sha256": "different", "settings": settings, "text": "OCR"}
+            write_json(args.ocr_dir / "7.json", record)
+            with self.assertRaisesRegex(ValueError, "mismatched source images"):
+                load_page_text(args, [7])
+
+    def test_text_modes_use_distinct_archives_and_validate_sources(self):
+        cli = parser("test")
+        encoder_options(cli)
+        query = {"qid": 0, "query": "total revenue", "cand_span": [7, 7]}
+        vectors = np.array([[1, 0]], dtype=np.float32)
+        with TemporaryDirectory() as directory:
+            args = cli.parse_args(["--output", directory])
+            args.embeddings = None
+            self.assertEqual(args.text_mode, "vlm+ocr")
+            paths = {}
+            for mode, sources in (
+                ("vlm", [SUMMARY_MODEL]), ("ocr", [OCR_MODEL]), ("vlm+ocr", [SUMMARY_MODEL, OCR_MODEL]),
+            ):
+                args.text_mode = mode
+                paths[mode] = archive_path(args)
+                save_embeddings(
+                    args, [query], [7], visual_queries=vectors, text_queries=vectors,
+                    texts=vectors, images=vectors,
+                )
+                with np.load(paths[mode], allow_pickle=False) as saved:
+                    self.assertEqual(saved["text_sources"].tolist(), sources)
+                load_embeddings(args, [query])
+
+            self.assertEqual(len(set(paths.values())), 3)
+            self.assertEqual(paths["vlm+ocr"].parent.parent.name, "Qwen3VLEmb8B")
+            args.embeddings = paths["ocr"]
+            with self.assertRaisesRegex(ValueError, r"--text-mode vlm\+ocr"):
+                load_embeddings(args, [query])
 
     def test_mixed_dimensions_and_shuffled_page_rows(self):
         dataset = SimpleNamespace(candidate_ids=candidate_span)

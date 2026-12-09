@@ -6,8 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from common.pages import load_page_text, open_rgb, ordered_page_images, selected_pages
-from common.paths import ROOT, dataset_folder
+from common.pages import TEXT_STAGES, load_page_text, open_rgb, ordered_page_images, selected_pages
+from common.paths import DEFAULT_TEXT_MODE, ROOT, dataset_folder, text_mode
 from common.runtime import IMAGE_SIZE, local_device, local_options, report_progress
 from dataset import dataset_from_args, parser
 
@@ -114,6 +114,10 @@ def encoder_options(cli):
         "--text-embedding-model-name", choices=EMBEDDERS,
         help="Text retrieval encoder (defaults to the visual encoder)",
     )
+    cli.add_argument(
+        "--text-mode", choices=TEXT_STAGES, default=DEFAULT_TEXT_MODE,
+        help="Page text for embedding (default: vlm+ocr)",
+    )
 
 
 def encode_items(model, items, batch_size, role, label, count):
@@ -148,14 +152,23 @@ def image_inputs(dataset, pages):
             yield {"type": "image", "image": open_rgb(binary)}
 
 
+def embedding_text(page):
+    if page.summary is None:
+        return page.ocr or "NULL"
+    if page.ocr is None:
+        return page.summary
+    return f"# Page summary\n{page.summary}\n\n# Page OCR\n{page.ocr}"
+
+
 def encode(args):
     path = archive_path(args)
-    print(f"Loading {dataset_folder(args)} queries and page text", flush=True)
+    mode = text_mode(args)
+    print(f"Loading {dataset_folder(args)} queries and page text ({mode})", flush=True)
     dataset = dataset_from_args(args)
     queries, _ = dataset.load(args.limit)
     if not queries:
         raise ValueError("No queries selected for encoding")
-    pages = load_page_text(args, selected_pages(dataset, queries))
+    pages = load_page_text(args, selected_pages(dataset, queries), mode=mode)
     visual_name = args.embedding_model_name
     text_name = args.text_embedding_model_name or visual_name
     visual_path = args.embedding_model or ROOT / "model" / visual_name
@@ -175,10 +188,7 @@ def encode(args):
         print(f"Loading text encoder {text_name}", flush=True)
         embedder = EMBEDDERS[text_name](text_path, args.device)
     text_queries = encode_queries(embedder, "Text queries")
-    text_inputs = (
-        {"type": "text", "text": f"# Page summary\n{page.summary}\n\n# Page OCR\n{page.ocr}"}
-        for page in pages.values()
-    )
+    text_inputs = ({"type": "text", "text": embedding_text(page)} for page in pages.values())
     text_vectors = encode_items(embedder, text_inputs, args.batch_size, "passage", "Page text", len(pages))
     if visual_queries.shape[1] != image_vectors.shape[1] or text_queries.shape[1] != text_vectors.shape[1]:
         raise ValueError("Query and page dimensions disagree within a retrieval modality")
@@ -196,6 +206,7 @@ def main(argv=None):
     cli.add_argument("--embedding-model", type=Path, help="Override the local model directory")
     cli.add_argument("--text-embedding-model", type=Path, help="Override the local text encoder directory")
     cli.add_argument("--prepared", type=Path, help="Override the prepared page cache")
+    cli.add_argument("--ocr-dir", type=Path, help="Read OCR from an existing cache directory containing settings.json")
     cli.add_argument("--embeddings", type=Path, help="Output .npz file for both query and page modalities")
     local_options(cli)
     try:

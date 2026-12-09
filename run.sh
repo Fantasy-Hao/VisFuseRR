@@ -27,6 +27,7 @@ Dataset options:
 
 Run prepare --stage summary and prepare --stage ocr with the same dataset options.
 Use the same encoder selection for encode, retrieve, retrieve-fusion and reranking.
+Use --text-mode vlm, ocr or vlm+ocr to select the page text (default: vlm+ocr).
 The visual encoder comes first.
 
   --embedding-model-name Qwen3-VL-Embedding-8B
@@ -42,10 +43,10 @@ HELP
 }
 
 run_module() {
-  local module="$1" separator
+  local module="$1" python_bin="${PYTHON:-python}" separator
   shift
-  separator="$(python -c 'import os; print(os.pathsep)')"
-  PYTHONPATH="code${PYTHONPATH:+$separator$PYTHONPATH}" exec python -m "$module" "$@"
+  separator="$("$python_bin" -c 'import os; print(os.pathsep)')"
+  PYTHONPATH="code${PYTHONPATH:+$separator$PYTHONPATH}" exec "$python_bin" -m "$module" "$@"
 }
 
 serve_model() {
