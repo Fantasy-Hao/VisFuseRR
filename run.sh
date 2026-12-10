@@ -10,7 +10,6 @@ Usage: bash run.sh COMMAND [OPTIONS]
   prepare             Generate AutoDL page summaries and/or OCR Markdown
   prepare-reranker    Build or preview the 5,000-row mixed SFT/RL datasets
   encode              Encode queries, images and page text into an NPZ archive
-  bench-encode        Benchmark text and image encoding batch sizes on one GPU
   retrieve            Search with Dense GQR (aliases: retrieve-dense-gqr, retrieve-gqr)
   retrieve-fusion     Search with the fusion baselines
   pointwise           Save scores from a local pointwise reranker
@@ -19,11 +18,11 @@ Usage: bash run.sh COMMAND [OPTIONS]
   rerank              Evaluate saved pointwise or listwise results
   help                Show this overview
 
-Use bash run.sh COMMAND --help for stage options. See code/reranker/README.md for reranking.
+Use bash run.sh COMMAND --help for stage options. See OUTPUT_STRUCTURE.md for artifact paths.
 
 Dataset options:
   --dataset-name mmdocir
-  --dataset-name docscope 
+  --dataset-name docscope
   --dataset-name longdocurl
   --dataset-name vidore_v3 --subset finance_en
 
@@ -98,7 +97,6 @@ case "$command" in
   prepare) run_module retriever.prepare "$@" ;;
   prepare-reranker) run_module reranker.prepare "$@" ;;
   encode) run_module retriever.encode "$@" ;;
-  bench-encode) run_module retriever.benchmark_encode "$@" ;;
   retrieve|retrieve-dense-gqr|retrieve-gqr) run_module retriever.retrieve_gqr "$@" ;;
   retrieve-fusion) run_module retriever.retrieve_fuse "$@" ;;
   serve-ocr) serve_ocr "$@" ;;

@@ -11,13 +11,45 @@ def docscope_split(args):
     return args.split or DEFAULT_DOCSCOPE_SPLIT
 
 
-def prepared_dir(args):
-    return getattr(args, "prepared", None) or args.output / "prepared" / dataset_folder(args)
+def prepared_dir(args, *, selection=None):
+    selection = dataset_folder(args) if selection is None else selection
+    return getattr(args, "prepared", None) or args.output / "retriever" / "prepared" / selection
+
+
+def prepared_stage_dir(args, stage, *, selection=None):
+    """Find a page-text stage, including caches made before the directory move."""
+    selection = dataset_folder(args) if selection is None else selection
+    current = prepared_dir(args, selection=selection) / stage
+    if getattr(args, "prepared", None) is not None or current.exists():
+        return current
+    for root in (args.output / "retriever" / "prepared", args.output / "prepared"):
+        for folder in prepared_selections(selection):
+            legacy = root / folder / stage
+            if legacy.is_dir():
+                return legacy
+    return current
+
+
+def prepared_selections(selection):
+    if selection.parts[0] == "vidore_v3":
+        return selection, selection / "all"
+    return (selection,)
+
+
+def matches_prepared_selection(value, selection):
+    return any(value == folder.as_posix() for folder in prepared_selections(selection))
 
 
 def dataset_root(args):
+    if args.dataset is not None:
+        return args.dataset
     name = {"vidore_v3": "vidore", "tat_dqa": "tat-dqa"}.get(args.dataset_name, args.dataset_name)
-    return args.dataset or ROOT / "data" / name
+    root = ROOT / "data" / name
+    if args.dataset_name == "vidore_v3" and not root.is_dir():
+        alternate = root.with_name("vidore_v3")
+        if alternate.is_dir():
+            return alternate
+    return root
 
 
 def model_folder(model_name):
@@ -52,6 +84,7 @@ def query_dataset_folder(args):
 
 
 def results_dir(args, artifact_dir):
+    """Mirror an experiment's artifact directory under the results root."""
     output = args.output.resolve()
     default_output = ROOT / "output"
     experiment = output.relative_to(default_output) if output.is_relative_to(default_output) else Path(output.name)

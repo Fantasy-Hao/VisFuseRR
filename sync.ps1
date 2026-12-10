@@ -4,7 +4,7 @@ Downloads the research server's results into this checkout.
 .EXAMPLE
 .\sync.ps1
 .EXAMPLE
-.\sync.ps1 -Folder results/retriever/docscope/test
+.\sync.ps1 -Folder results/retriever/docscope/all
 #>
 [CmdletBinding()]
 param(
@@ -26,7 +26,7 @@ $segments = $normalizedFolder.Split('/')
 
 foreach ($segment in $segments) {
     if ($segment -notmatch '\A[\p{L}\p{M}\p{N}_. -]+\z' -or $segment.EndsWith('.') -or $segment.EndsWith(' ')) {
-        throw "Specify 'results' or a relative subfolder, for example 'retriever/docscope/test'."
+        throw "Specify 'results' or a relative subfolder, for example 'retriever/docscope/all'."
     }
 }
 

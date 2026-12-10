@@ -28,8 +28,15 @@ def archive_selection(args):
     return [query_dataset_folder(args).as_posix(), str(directory.resolve()), args.embedding_model_name]
 
 
-def archive_path(args):
-    path = args.embeddings or retrieval_dir(args) / "encode" / "embeddings.npz"
+def archive_path(args, *, for_read=False):
+    path = args.embeddings
+    if path is None:
+        directory = retrieval_dir(args)
+        path = directory / "embeddings.npz"
+        if for_read and not path.exists():
+            legacy = directory / "encode" / path.name
+            if legacy.is_file():
+                path = legacy
     if path.is_dir() or path.suffix.lower() != ".npz":
         raise ValueError("Pass an embedding .npz file to --embeddings.")
     return path
@@ -54,7 +61,7 @@ def save_embeddings(args, queries, page_ids, *, visual_queries, text_queries, te
 
 
 def load_embeddings(args, queries, *, allow_moved_archive=False):
-    path = archive_path(args)
+    path = archive_path(args, for_read=True)
     if not path.is_file():
         raise FileNotFoundError(f"Missing {path}. Run bash run.sh encode to build the archive.")
     archive = np.load(path, allow_pickle=False)

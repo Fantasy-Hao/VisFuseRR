@@ -112,7 +112,7 @@ def load_search_inputs(args):
     queries, _ = dataset.load(args.limit)
     if not queries:
         raise ValueError("No queries selected for retrieval")
-    print(f"Loading embeddings for {len(queries)} queries from {archive_path(args)}", flush=True)
+    print(f"Loading embeddings for {len(queries)} queries from {archive_path(args, for_read=True)}", flush=True)
     embeddings = load_embeddings(args, queries, allow_moved_archive=args.allow_moved_archive)
     return dataset, queries, embeddings
 
@@ -201,6 +201,6 @@ def run_cli(cli, run, argv):
     try:
         run(args)
     except (BadZipFile, EOFError) as error:
-        cli.error(f"Cannot read embeddings from {archive_path(args)}: {error}")
+        cli.error(f"Cannot read embeddings from {archive_path(args, for_read=True)}: {error}")
     except (OSError, ValueError) as error:
         cli.error(str(error))

@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from common.files import iter_jsonl, read_record
 from common.pages import STAGE_MODELS
-from common.paths import dataset_folder
+from common.paths import dataset_folder, matches_prepared_selection, prepared_stage_dir
 
 
 def prepared_text(args, wanted=None):
@@ -20,10 +20,14 @@ def prepared_text(args, wanted=None):
         for folder in selections:
             if wanted is not None and wanted <= texts.keys():
                 break
-            directory = args.output / "prepared" / folder / stage
+            directory = prepared_stage_dir(args, stage, selection=folder)
             path = directory / "records.jsonl"
             settings = read_record(directory / "settings.json")
-            if settings.get("dataset") != folder.as_posix() or settings.get("model") != model or not path.is_file():
+            if (
+                not matches_prepared_selection(settings.get("dataset"), folder)
+                or settings.get("model") != model
+                or not path.is_file()
+            ):
                 continue
             for row in iter_jsonl(path):
                 digest = row["image_sha256"]

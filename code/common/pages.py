@@ -13,7 +13,7 @@ from operator import itemgetter
 from PIL import Image
 
 from .files import read_page_records, read_record
-from .paths import DEFAULT_TEXT_MODE, dataset_folder, docscope_split, prepared_dir
+from .paths import DEFAULT_TEXT_MODE, dataset_folder, docscope_split, matches_prepared_selection, prepared_stage_dir
 
 RENDER_DPI = 144
 SUMMARY_MODEL = "DeepSeek-V4.1-Flash-1017"
@@ -140,18 +140,15 @@ def text_sources(mode):
 
 def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE):
     """Load the requested text sources by page ID. Unselected sources are None."""
-    directory = prepared_dir(args)
-    dataset = dataset_folder(args).as_posix()
-    summary_dir = directory / "summary"
-    ocr_dir = getattr(args, "ocr_dir", None) or directory / "ocr"
-    stage_dirs = {"summary": summary_dir, "ocr": ocr_dir}
+    selection = dataset_folder(args)
     stages = {}
     for stage in TEXT_STAGES[mode]:
-        target = stage_dirs[stage]
+        target = getattr(args, "ocr_dir", None) if stage == "ocr" else None
+        target = target or prepared_stage_dir(args, stage, selection=selection)
         settings = read_record(target / "settings.json")
         if settings.get("model") != STAGE_MODELS[stage]:
             raise ValueError(f"Missing {stage} preparation in {target}. Run bash run.sh prepare --stage {stage}.")
-        if settings.get("dataset") != dataset:
+        if not matches_prepared_selection(settings.get("dataset"), selection):
             raise ValueError(f"Prepared text in {target} belongs to a different dataset selection")
         stages[stage] = target, read_page_records(target)
     pages = {}
@@ -163,7 +160,7 @@ def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE):
             if record is None or (stage == "summary" and not record["text"].strip()):
                 raise ValueError(f"Page {uid} has incomplete preparation in {target}")
             if digest is not None and digest != record["image_sha256"]:
-                raise ValueError(f"Page {uid} has mismatched source images in {summary_dir} and {ocr_dir}")
+                raise ValueError(f"Page {uid} has mismatched source images in {stages['summary'][0]} and {target}")
             texts[stage] = record["text"]
             digest = record["image_sha256"]
         pages[uid] = PageText(texts.get("summary"), texts.get("ocr"), digest)

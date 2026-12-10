@@ -28,7 +28,7 @@ def parser(description):
     cli.add_argument("--split", choices=SPLITS, help=f"DocScope split (default: {DEFAULT_DOCSCOPE_SPLIT})")
     cli.add_argument("--subset", help="ViDoRe V3 corpus suffix, e.g. finance_en (default: all local corpora, original-language queries)")
     cli.add_argument("--limit", type=positive_int, help="Use the first N queries")
-    cli.add_argument("--output", type=Path, default=ROOT / "output", help="Inference output directory")
+    cli.add_argument("--output", type=Path, default=ROOT / "output", help="Root for pipeline artifacts (default: output)")
     return cli
 
 

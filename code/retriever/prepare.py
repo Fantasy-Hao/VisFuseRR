@@ -14,7 +14,7 @@ import httpx
 
 from common.files import append_jsonl, exclusive_output, read_page_records, read_record, write_json
 from common.pages import STAGE_MODELS, SUMMARY_MODEL, corpus_pages, jpeg_data_url, ordered_page_images
-from common.paths import ROOT, dataset_folder, prepared_dir
+from common.paths import ROOT, dataset_folder, matches_prepared_selection, prepared_dir
 from common.runtime import load_env_file, positive_int, report_progress
 from dataset import dataset_from_args, parser
 
@@ -131,10 +131,6 @@ def ocr_endpoint(value):
     return value.rstrip("/") + "/"
 
 
-def stage_settings(args, stage):
-    return {"dataset": dataset_folder(args).as_posix(), "model": STAGE_MODELS[stage]}
-
-
 def make_client(args, stage):
     if stage == "summary":
         key = os.environ.get("AUTODL_API_KEY", "").strip()
@@ -150,7 +146,8 @@ def make_client(args, stage):
 
 
 def prepare_stage(args, dataset, ids, directory, stage):
-    settings = stage_settings(args, stage)
+    selection = dataset_folder(args)
+    settings = {"dataset": selection.as_posix(), "model": STAGE_MODELS[stage]}
     target = directory / stage
     path = target / "records.jsonl"
     settings_path = target / "settings.json"
@@ -183,7 +180,10 @@ def prepare_stage(args, dataset, ids, directory, stage):
 
     with exclusive_output(target / ".prepare.lock"), closing(ordered_page_images(dataset, ids)) as images:
         saved = read_record(settings_path)
-        if saved and any(saved.get(key) != value for key, value in settings.items()):
+        if saved and (
+            not matches_prepared_selection(saved.get("dataset"), selection)
+            or saved.get("model") != settings["model"]
+        ):
             raise ValueError(f"{target} uses different preparation settings. Use a different --prepared directory.")
         if not path.exists() and any(p.stem.isdigit() for p in target.glob("*.json")):
             raise ValueError(f"Convert the per-page JSON cache in {target} to records.jsonl before preparing pages.")

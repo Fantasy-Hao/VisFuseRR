@@ -3,10 +3,13 @@
 import json
 import os
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
 from copy import copy
+from functools import partial
 from hashlib import sha256
 from io import BytesIO
+from itertools import islice
 from pathlib import Path
 from random import Random
 
@@ -28,6 +31,7 @@ TRAIN_DATASETS = ("docscope", "tat_dqa", "vidore_v3")
 MIXED_DATASETS = ("vidore_v3", "docscope", "tat_dqa")
 MIXED_TARGET = 5000
 TAT_BATCH_SIZE = 128
+DEFAULT_WORKERS = 64
 
 
 def sample_candidates(dataset_name, query, training_pages, seed):
@@ -159,6 +163,65 @@ def teacher_record(client, query, regions, paths, page_texts, args, directory):
     return result, False
 
 
+def build_row(query, *, args, client, selections, directory, paths, texts, image_sizes, export_rl):
+    qid = query["qid"]
+    origins, reason = selections[qid]
+    ids = list(origins)
+    boxes = normalized_regions(query, ids, image_sizes) if reason is None else {}
+    strengths = {uid: relevance(query, uid) for uid in ids}
+    grades = list(strengths.values())
+    ordering = sorted(range(1, len(ids) + 1), key=lambda index: -grades[index - 1])
+    regions = evidence_regions(ids, {uid: boxes[uid] for uid in ids if strengths[uid] and boxes.get(uid)})
+    report = {"qid": qid, "source_qid": query["source_qid"], "candidate_page_uids": ids,
+              "candidate_sources": list(origins.values()),
+              "unsampled_evidence_page_uids": sorted(set(query["gt_pages"]) - set(ids)),
+              "grades": grades, "target_ranking": ordering, "regions": regions,
+              "rl": reason or "eligible",
+              "sft": reason or distillation_reason(query, strengths, boxes) or "eligible"}
+    rows = {}
+    export_sft = client is not None and report["sft"] == "eligible"
+    if reason is not None or not (export_rl or export_sft):
+        return report, rows
+
+    row_paths = [paths[uid] for uid in ids]
+    page_texts = [texts[uid][:args.max_ocr_chars] for uid in ids]
+    messages = swift_messages(query["query"], page_texts)
+    row = {"messages": messages, "images": [path.relative_to(args.output).as_posix() for path in row_paths]}
+    if export_rl:
+        solution = {"format_version": FORMAT_VERSION, "grades": grades,
+                    "boxes": {index: [r["bbox"] for r in rs] for index, rs in regions.items()}}
+        rows["rl"] = {**row, "solution": json.dumps(solution, separators=(",", ":"))}
+    if export_sft:
+        try:
+            result, reused = teacher_record(client, query, regions, row_paths, page_texts, args, directory)
+        except httpx.HTTPError as error:
+            raise RuntimeError(f"Teacher request failed for {query['source_qid']}: {error}") from error
+        report["teacher"] = {"reused": reused, "history": result["history"]}
+        draft = result["draft"]
+        if not draft:
+            report["sft"] = ("invalid_teacher_response" if any("stage" in event for event in result["history"])
+                             else "teacher_rejected")
+            return report, rows
+        report["teacher"]["verified_draft"] = draft
+        if not covered_facts(query, ids, regions, draft):
+            report["sft"] = "required_fact_not_cited"
+            return report, rows
+        by_id = {item["id"]: item for item in draft["pages"]}
+        evidence = [{"id": index, "evidence_boxes": [r["bbox"] for r in rs
+                     if r["id"] in by_id[index]["region_ids"]], "relevance": grades[index - 1],
+                     "reason": by_id[index]["reason"].strip()} for index, rs in regions.items()]
+        candidates_by_region = {r["id"]: index for index, rs in regions.items() for r in rs}
+        reasoning = [{
+            "evidence_ids": sorted({candidates_by_region[ref] for ref in step["region_ids"]}),
+            "explanation": step["explanation"].strip(),
+        } for step in draft["steps"]]
+        answer = draft["answer"]
+        answer = [str(span).strip() for span in answer] if isinstance(answer, list) else str(answer).strip()
+        content = format_output(evidence, ordering, analysis=draft["analysis"], reasoning=reasoning, answer=answer)
+        rows["sft"] = {**row, "messages": [*messages, {"role": "assistant", "content": content}]}
+    return report, rows
+
+
 def build_rows(args, dataset, client, queries, texts, selections, directory, streams, *,
                remaining=None, total_queries=None):
     total_queries = len(queries) if total_queries is None else total_queries
@@ -169,79 +232,40 @@ def build_rows(args, dataset, client, queries, texts, selections, directory, str
     if exporting:
         tables = prepared_text(args, set(digests.values()))
         texts = {uid: combined_text(tables, digest, texts.get(uid, "")) for uid, digest in digests.items()}
+    build = partial(build_row, args=args, selections=selections, directory=directory, paths=paths,
+                    texts=texts, image_sizes=image_sizes, export_rl="rl" in streams)
     counts = Counter()
-    for query in queries:
-        qid = query["qid"]
-        origins, reason = selections[qid]
-        ids = list(origins)
-        boxes = normalized_regions(query, ids, image_sizes) if reason is None else {}
-        strengths = {uid: relevance(query, uid) for uid in ids}
-        grades = list(strengths.values())
-        ordering = sorted(range(1, len(ids) + 1), key=lambda index: -grades[index - 1])
-        regions = evidence_regions(ids, {uid: boxes[uid] for uid in ids if strengths[uid] and boxes.get(uid)})
-        if exporting and reason is None:
-            row_paths = [paths[uid] for uid in ids]
-            page_texts = [texts[uid][:args.max_ocr_chars] for uid in ids]
-            messages = swift_messages(query["query"], page_texts)
-            row = {"messages": messages,
-                   "images": [path.relative_to(args.output).as_posix() for path in row_paths]}
-        report = {"qid": qid, "source_qid": query["source_qid"], "candidate_page_uids": ids,
-                  "candidate_sources": list(origins.values()),
-                  "unsampled_evidence_page_uids": sorted(set(query["gt_pages"]) - set(ids)),
-                  "grades": grades, "target_ranking": ordering, "regions": regions}
-        if remaining is not None:
-            report["dataset"] = args.dataset_name
-        report["rl"] = reason or "eligible"
-        report["sft"] = reason or distillation_reason(query, strengths, boxes) or "eligible"
-        if remaining is not None:
-            for mode, budget in remaining.items():
-                if counts[f"{mode}:{quota_status}"] >= budget:
-                    report[mode] = "quota_reached"
-        if "rl" in streams and report["rl"] == "eligible":
-            solution = {"format_version": FORMAT_VERSION, "grades": grades,
-                        "boxes": {index: [r["bbox"] for r in rs] for index, rs in regions.items()}}
-            write_json_line(streams["rl"], {**row, "solution": json.dumps(solution, separators=(",", ":"))})
-            report["rl"] = "written"
-        if client is not None and report["sft"] == "eligible":
-            try:
-                result, reused = teacher_record(
-                    client, query, regions, row_paths, page_texts, args, directory,
-                )
-            except httpx.HTTPError as error:
-                raise RuntimeError(f"Teacher request failed for {query['source_qid']}: {error}") from error
-            report["teacher"] = {"reused": reused, "history": result["history"]}
-            if draft := result["draft"]:
-                report["teacher"]["verified_draft"] = draft
-            if draft and not covered_facts(query, ids, regions, draft):
-                report["sft"] = "required_fact_not_cited"
-            elif draft:
-                by_id = {item["id"]: item for item in draft["pages"]}
-                evidence = [{"id": index, "evidence_boxes": [r["bbox"] for r in rs
-                             if r["id"] in by_id[index]["region_ids"]], "relevance": grades[index - 1],
-                             "reason": by_id[index]["reason"].strip()} for index, rs in regions.items()]
-                candidates_by_region = {r["id"]: index for index, rs in regions.items() for r in rs}
-                reasoning = [{
-                    "evidence_ids": sorted({candidates_by_region[ref] for ref in step["region_ids"]}),
-                    "explanation": step["explanation"].strip(),
-                } for step in draft["steps"]]
-                answer = draft["answer"]
-                answer = [str(span).strip() for span in answer] if isinstance(answer, list) else str(answer).strip()
-                write_json_line(streams["sft"], {**row, "messages": [*messages, {
-                    "role": "assistant", "content": format_output(
-                        evidence, ordering, analysis=draft["analysis"], reasoning=reasoning, answer=answer,
-                    ),
-                }]})
-                report["sft"] = "written"
-            else:
-                report["sft"] = ("invalid_teacher_response" if any("stage" in event for event in result["history"])
-                                 else "teacher_rejected")
-        write_json_line(streams["audit"], report)
-        counts.update([f"rl:{report['rl']}", f"sft:{report['sft']}"])
-        if remaining is not None and all(counts[f"{mode}:{quota_status}"] >= budget
-                                        for mode, budget in remaining.items()):
-            break
-        if total_queries <= 20 or (qid + 1) % 25 == 0:
-            print(f"{qid + 1}/{total_queries} {query['source_qid']}: RL={report['rl']} SFT={report['sft']}", flush=True)
+    pending = iter(queries)
+    executor_context = ThreadPoolExecutor(max_workers=args.workers) if client is not None else nullcontext()
+    with executor_context as executor:
+        while True:
+            slots = args.workers if remaining is None else remaining.get("sft", 0) - counts["sft:written"]
+            teacher = client if slots > 0 else None
+            batch_size = min(args.workers, slots) if teacher is not None else args.workers
+            batch = list(islice(pending, batch_size))
+            if not batch:
+                break
+            worker = partial(build, client=teacher)
+            results = executor.map(worker, batch) if teacher is not None else map(worker, batch)
+            for report, rows in results:
+                if remaining is not None:
+                    report["dataset"] = args.dataset_name
+                    for mode, budget in remaining.items():
+                        if counts[f"{mode}:{quota_status}"] >= budget:
+                            report[mode] = "quota_reached"
+                for mode, row in rows.items():
+                    if report[mode] == "eligible":
+                        write_json_line(streams[mode], row)
+                        report[mode] = "written"
+                write_json_line(streams["audit"], report)
+                counts.update([f"rl:{report['rl']}", f"sft:{report['sft']}"])
+                if remaining is not None and all(counts[f"{mode}:{quota_status}"] >= budget
+                                                for mode, budget in remaining.items()):
+                    return counts
+                qid = report["qid"]
+                if total_queries <= 20 or (qid + 1) % 25 == 0:
+                    print(f"{qid + 1}/{total_queries} {report['source_qid']}: "
+                          f"RL={report['rl']} SFT={report['sft']}", flush=True)
     return counts
 
 
@@ -271,7 +295,8 @@ def teacher_client(args):
     if not key:
         raise ValueError("Set AUTODL_API_KEY to enable SFT teacher calls")
     return httpx.Client(base_url=AUTODL_SUMMARY_URL + "/", headers={"Authorization": f"Bearer {key}"},
-                        timeout=args.timeout, trust_env=False)
+                        timeout=args.timeout, trust_env=False,
+                        limits=httpx.Limits(max_connections=args.workers, max_keepalive_connections=args.workers))
 
 
 def prepare(args):
@@ -371,6 +396,8 @@ def main(argv=None):
     )
     cli.add_argument("--mode", choices=("preview", "sft", "rl", "both"), default="preview")
     cli.add_argument("--seed", type=int, default=42, help="Reproducible candidate sampling seed")
+    cli.add_argument("--workers", type=positive_int, default=DEFAULT_WORKERS,
+                     help=f"Concurrent SFT teacher queries (default: {DEFAULT_WORKERS})")
     cli.add_argument("--max-ocr-chars", type=positive_int,
                      help="Combined page text characters per page (default: full text)")
     cli.add_argument("--teacher-image-side", type=positive_int, default=1800)

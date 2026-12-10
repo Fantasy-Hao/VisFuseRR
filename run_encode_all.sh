@@ -24,8 +24,8 @@ done
 
 log_dir="${ENCODE_LOG_DIR:-logs/encode-all}"
 if ! "$dry_run"; then
-  mkdir -p "$log_dir" output
-  exec 9>output/.encode-all.lock
+  mkdir -p "$log_dir" output/retriever
+  exec 9>>output/retriever/.encode-all.lock
   if ! flock -n 9; then
     echo 'Another run_encode_all.sh is already running in this workspace.' >&2
     exit 1
@@ -47,11 +47,6 @@ jobs=(
   'vidore_v3 jina-embeddings-v4 16 32'
 )
 
-vidore_dir=data/vidore
-if [[ ! -d "$vidore_dir" ]]; then
-  vidore_dir=data/vidore_v3
-fi
-
 failed=()
 for job in "${jobs[@]}"; do
   read -r dataset model text_batch image_batch <<< "$job"
@@ -71,12 +66,11 @@ for job in "${jobs[@]}"; do
       selection=docscope/all
       ;;
     vidore_v3)
-      args+=(--dataset "$vidore_dir")
       selection=vidore_v3/all/original_language
       ;;
   esac
 
-  archive="output/retriever/$selection/${model,,}/encode/embeddings.npz"
+  archive="output/retriever/$selection/${model,,}/embeddings.npz"
   marker="$archive.full"
   log="$log_dir/${dataset}_${model,,}.log"
   command=(bash run.sh encode "${args[@]}" --embeddings "$archive")
