@@ -79,6 +79,8 @@ class DocScope:
                         query["gt_boxes"], query["gt_facts"] = self.evidence_boxes(
                             item, document, start, dimensions,
                         )
+                        query["gt_answer"] = item["answer"]["answer_text"]
+                        query["gt_incomplete"] = len(query["gt_facts"]) != len(item["facts"])
                     queries[qid] = query
                 if include_ocr:
                     texts.update(pdf_text(document, start))
@@ -119,9 +121,9 @@ class DocScope:
 
         facts = []
         for fact in item["facts"]:
-            evidence_ids = fact.get("evidence_local_ids")
-            if evidence_ids is None:
-                evidence_ids = [fact["evidence_local_id"]] if "evidence_local_id" in fact else []
+            evidence_ids = fact.get("evidence_local_ids") or (
+                [fact["evidence_local_id"]] if "evidence_local_id" in fact else []
+            )
             alternatives = {by_id[label] for label in evidence_ids if label in by_id}
             if alternatives:
                 facts.append(sorted(alternatives))

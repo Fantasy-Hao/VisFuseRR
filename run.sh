@@ -8,6 +8,7 @@ Usage: bash run.sh COMMAND [OPTIONS]
 
   serve-ocr           Start the full PaddleOCR page parsing service on the OCR server
   prepare             Generate AutoDL page summaries and/or OCR Markdown
+  prepare-reranker    Build or preview ms-swift SFT and RL rows
   encode              Encode queries, images and page text into an NPZ archive
   bench-encode        Benchmark text and image encoding batch sizes on one GPU
   retrieve            Search with Dense GQR (aliases: retrieve-dense-gqr, retrieve-gqr)
@@ -18,7 +19,7 @@ Usage: bash run.sh COMMAND [OPTIONS]
   rerank              Evaluate saved pointwise or listwise results
   help                Show this overview
 
-Use bash run.sh COMMAND --help for stage options. See README.md for environment setup.
+Use bash run.sh COMMAND --help for stage options. See code/reranker/README.md for reranking.
 
 Dataset options:
   --dataset-name mmdocir
@@ -39,6 +40,7 @@ The visual encoder comes first.
 Examples:
   bash run.sh prepare --dataset-name docscope --stage summary
   bash run.sh retrieve-fusion --dataset-name mmdocir --methods rrf softmax
+  bash run.sh serve /path/to/checkpoint
   bash run.sh rerank listwise --dataset-name mmdocir
 HELP
 }
@@ -61,30 +63,31 @@ serve_ocr() {
 serve_listwise() {
   case "${1:-}" in
     -h|--help)
-      printf '%s\n' 'Start the local FP8 vLLM service.' \
-        'QWEN38_MODEL_DIR overrides the weights directory. QWEN38_PORT defaults to 8000.'
+      printf '%s\n' 'Usage: bash run.sh serve MODEL_DIR [VLLM_OPTIONS...]' \
+        'LISTWISE_MODEL_DIR can supply the checkpoint when MODEL_DIR is omitted.' \
+        'LISTWISE_MODEL_NAME defaults to listwise. LISTWISE_PORT defaults to 8000.'
       return
       ;;
   esac
-  if (( $# > 0 )); then
-    printf 'Usage: bash run.sh serve\n' >&2
-    return 2
+  local model_dir="${LISTWISE_MODEL_DIR:-}"
+  if [[ $# -gt 0 && "$1" != -* ]]; then
+    model_dir="$1"
+    shift
   fi
-
-  local model_dir="${QWEN38_MODEL_DIR:-model/Qwen3.8-27B-FP8}"
-  if [[ -z "${QWEN38_MODEL_DIR:-}" && ! -d "$model_dir" && -d Qwen3.8-27B-FP8 ]]; then
-    model_dir=Qwen3.8-27B-FP8
+  if [[ -z "$model_dir" ]]; then
+    printf 'Usage: bash run.sh serve MODEL_DIR [VLLM_OPTIONS...]\n' >&2
+    return 2
   fi
 
   export OMP_NUM_THREADS=8
   serve_model "$model_dir" \
-    --served-model-name Qwen/Qwen3.8-27B-FP8 \
-    --host 127.0.0.1 --port "${QWEN38_PORT:-8000}" \
+    --served-model-name "${LISTWISE_MODEL_NAME:-listwise}" \
+    --host 127.0.0.1 --port "${LISTWISE_PORT:-8000}" \
     --dtype bfloat16 --tensor-parallel-size 1 --gpu-memory-utilization 0.95 \
     --max-model-len 131072 --max-num-seqs 2 \
     --enable-chunked-prefill --max-num-batched-tokens 8192 \
     --limit-mm-per-prompt '{"image":10,"video":0}' \
-    --generation-config vllm --reasoning-parser qwen3
+    --generation-config vllm --reasoning-parser qwen3 "$@"
 }
 
 command="${1:-help}"
@@ -93,6 +96,7 @@ if (( $# > 0 )); then
 fi
 case "$command" in
   prepare) run_module retriever.prepare "$@" ;;
+  prepare-reranker) run_module reranker.prepare "$@" ;;
   encode) run_module retriever.encode "$@" ;;
   bench-encode) run_module retriever.benchmark_encode "$@" ;;
   retrieve|retrieve-dense-gqr|retrieve-gqr) run_module retriever.retrieve_gqr "$@" ;;

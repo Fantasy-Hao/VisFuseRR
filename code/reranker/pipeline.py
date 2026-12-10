@@ -14,6 +14,8 @@ from dataset import dataset_from_args, parser
 from retriever import CANDIDATES_FILENAME, DENSE_GQR_DIR
 from retriever.encode import encoder_options
 
+from .page_text import prepared_text, with_image_text
+
 
 def rerank_parser(description, *, topk=10):
     cli = parser(description)
@@ -21,6 +23,16 @@ def rerank_parser(description, *, topk=10):
     cli.add_argument("--topk", type=positive_int, default=topk, help="Maximum number of candidates per query")
     cli.add_argument("--candidates", type=Path, help="Override the retrieval candidate JSONL file")
     return cli
+
+
+def validate_evaluation_dataset(args):
+    if args.dataset_name == "docscope":
+        args.split = args.split or "test-unseen"
+        if args.split == "test-unseen":
+            return
+    elif args.dataset_name in ("mmdocir", "longdocurl"):
+        return
+    raise ValueError("Reranking evaluation uses DocScope test-unseen, MMDocIR Eval or LongDocURL")
 
 
 def validate_candidate_ids(dataset, query, ids):
@@ -89,7 +101,7 @@ def rerank_document_inputs(dataset, queries, rankings):
         next(images, None)
 
 
-def _parallel_map(executor, function, items, buffer_size):
+def parallel_map(executor, function, items, buffer_size):
     """Preserve input order and limit the number of items retained in memory."""
     items = iter(items)
     pending = deque(executor.submit(function, item) for item in islice(items, buffer_size))
@@ -136,6 +148,7 @@ def infer(args, open_ranker, *, method, model_name, workers=1):
         raise ValueError("No queries selected for reranking")
     print(f"Loading retrieval candidates from {path}", flush=True)
     before = candidate_rankings(dataset, queries, path, args.topk)
+    text_tables = prepared_text(args) if is_listwise else None
 
     label = f"{method.capitalize()} reranking queries"
     count = len(queries)
@@ -147,14 +160,15 @@ def infer(args, open_ranker, *, method, model_name, workers=1):
             query, images = item
             qid = query["qid"]
             ids = before[qid]
-            page_texts = [texts[uid] for uid in ids] if is_listwise else None
+            page_texts = ([with_image_text(text_tables, binary, texts[uid])
+                           for uid, binary in zip(ids, images, strict=True)] if is_listwise else None)
             return {"qid": qid, **rank_pages(query["query"], ids, images, page_texts)}
 
         if workers == 1:
             results = collect_results(map(rank_query, inputs), checkpoint, label, count)
         else:
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                rows = _parallel_map(executor, rank_query, inputs, workers)
+                rows = parallel_map(executor, rank_query, inputs, workers)
                 results = collect_results(rows, checkpoint, label, count)
 
         results.sort(key=lambda row: row["qid"])

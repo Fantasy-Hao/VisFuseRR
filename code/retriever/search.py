@@ -135,7 +135,7 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
     report_progress(label, 0, len(queries), every=100)
     metadata = {
         "dataset": dataset_folder(args).as_posix(),
-        "search_scope": "benchmark_corpus" if vidore else "document",
+        "search_scope": "benchmark_corpus" if vidore or args.dataset_name == "tat_dqa" else "document",
         "candidate_pool": {
             "method": "union",
             "image_topk": args.image_topk,
@@ -174,7 +174,11 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
         metrics = {}
         for method, (dest, extra) in outputs.items():
             path = results_dir(args, dest) / metrics_filename
-            metrics[method] = path, {**metadata, **extra, **evaluate(queries, rankings[method])}
+            judged = [query for query in queries if query["gt_pages"]]
+            scores = evaluate(judged, rankings[method]) if judged else {"n": 0}
+            if len(judged) != len(queries):
+                scores["unjudged_queries"] = len(queries) - len(judged)
+            metrics[method] = path, {**metadata, **extra, **scores}
 
     for method, (path, report) in metrics.items():
         write_json(path, report)

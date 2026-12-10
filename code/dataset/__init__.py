@@ -9,6 +9,7 @@ from common.runtime import positive_int
 from .docscope import DocScope, SPLITS
 from .longdocurl import LongDocURL
 from .mmdocir import MMDocIR
+from .tat_dqa import TATDQA
 from .vidore_v3 import ViDoReV3
 
 DATASETS = {
@@ -16,6 +17,7 @@ DATASETS = {
     "docscope": DocScope,
     "longdocurl": LongDocURL,
     "vidore_v3": ViDoReV3,
+    "tat_dqa": TATDQA,
 }
 
 

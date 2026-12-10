@@ -16,7 +16,7 @@ def prepared_dir(args):
 
 
 def dataset_root(args):
-    name = "vidore" if args.dataset_name == "vidore_v3" else args.dataset_name
+    name = {"vidore_v3": "vidore", "tat_dqa": "tat-dqa"}.get(args.dataset_name, args.dataset_name)
     return args.dataset or ROOT / "data" / name
 
 

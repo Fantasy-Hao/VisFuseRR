@@ -23,9 +23,10 @@ def rows(paths, columns):
                 yield from batch.to_pylist()
 
 
-def load_qrels(corpus, page_index):
+def load_qrels(corpus, page_index, boxes=None):
     qrels = defaultdict(dict)
-    for row in rows(shards(corpus, "qrels"), ["query_id", "corpus_id", "score"]):
+    columns = ["query_id", "corpus_id", "score"] + (["bounding_boxes"] if boxes is not None else [])
+    for row in rows(shards(corpus, "qrels"), columns):
         grade, corpus_id = row["score"], row["corpus_id"]
         if grade not in (0, 1, 2) or corpus_id not in page_index:
             raise ValueError(f"Invalid page qrel in {corpus}: {row}")
@@ -33,6 +34,11 @@ def load_qrels(corpus, page_index):
             uid = page_index[corpus_id]
             relevant = qrels[row["query_id"]]
             relevant[uid] = max(relevant.get(uid, 0), grade)
+            if boxes is not None:
+                boxes[row["query_id"]][uid].update(
+                    tuple(box[key] for key in ("x1", "y1", "x2", "y2"))
+                    for box in row["bounding_boxes"] or []
+                )
     return qrels
 
 
@@ -52,9 +58,8 @@ class ViDoReV3:
         self.pages = {}
 
     def load(self, limit=None, *, include_ocr=False, include_layouts=False):
-        if include_ocr or include_layouts:
-            raise ValueError("ViDoRe V3 retrieval uses graded page qrels and separately prepared page text")
         queries = []
+        texts = {} if include_ocr else None
         self.page_sources = []
         self.pages = {}
         offset = 0
@@ -72,9 +77,16 @@ class ViDoReV3:
             self.pages.update(
                 (uid, {"corpus": name, **page}) for uid, page in zip(span, page_rows, strict=True)
             )
-            qrels = load_qrels(corpus, index)
+            boxes = defaultdict(lambda: defaultdict(set)) if include_layouts else None
+            qrels = load_qrels(corpus, index, boxes)
+            if include_ocr:
+                texts.update(
+                    (index[page["corpus_id"]], page["markdown"] or "")
+                    for page in rows(paths, ["corpus_id", "markdown"])
+                )
             seen = set()
-            for row in rows(shards(corpus, "queries"), ["query_id", "query", "language"]):
+            columns = ["query_id", "query", "language"] + (["answer"] if include_layouts else [])
+            for row in rows(shards(corpus, "queries"), columns):
                 source_id = row["query_id"]
                 if source_id in seen:
                     raise ValueError(f"Duplicate query ID {source_id} in {corpus}")
@@ -92,12 +104,17 @@ class ViDoReV3:
                     "gt_pages": sorted(rel),
                     "gt_relevance": rel,
                 })
+                if include_layouts:
+                    queries[-1].update(
+                        gt_pixel_boxes={uid: sorted(regions) for uid, regions in boxes[source_id].items()},
+                        gt_answer=row["answer"],
+                    )
                 if len(queries) == limit:
-                    return queries, None
+                    return queries, texts
             if set(qrels) - seen:
                 raise ValueError(f"Unexpected query IDs in qrels for {corpus}")
             offset = end
-        return queries, None
+        return queries, texts
 
     def page_metadata(self, uid):
         return self.pages[uid]

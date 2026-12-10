@@ -9,7 +9,7 @@ from common.pages import open_rgb
 from common.paths import ROOT
 from common.runtime import IMAGE_SIZE, local_device, local_options
 
-from .pipeline import infer, rerank_parser
+from .pipeline import infer, rerank_parser, validate_evaluation_dataset
 
 
 # https://github.com/QwenLM/Qwen3-VL-Embedding/blob/main/src/models/qwen3_vl_reranker.py
@@ -101,7 +101,7 @@ RERANKERS = {
 }
 
 
-def score_pages(model, batch_size, query, page_ids, images, _texts):
+def score_pages(model, batch_size, query, page_ids, images, texts):
     scores = []
     for start in range(0, len(images), batch_size):
         with ExitStack() as stack:
@@ -116,7 +116,7 @@ def score_pages(model, batch_size, query, page_ids, images, _texts):
 
 
 @contextmanager
-def open_ranker(args, _output_dir):
+def open_ranker(args, output_dir):
     name = args.reranker_model_name
     path = args.reranker_model or ROOT / "model" / name
     print(f"Loading pointwise model {name}", flush=True)
@@ -132,6 +132,7 @@ def main(argv=None):
     args = cli.parse_args(argv)
 
     try:
+        validate_evaluation_dataset(args)
         infer(args, partial(open_ranker, args), method="pointwise", model_name=args.reranker_model_name)
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         cli.error(str(error))

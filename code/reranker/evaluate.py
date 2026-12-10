@@ -8,12 +8,13 @@ from common.pages import query_key
 from common.paths import results_dir
 from dataset import dataset_from_args
 
-from .listwise import Qwen38Listwise
+from .listwise import QwenListwise
 from .metrics import evaluate, evaluate_localization
 from .pipeline import (
     candidate_rankings, rerank_dir, rerank_parser, retrieval_candidates_path, validate_candidate_ids,
+    validate_evaluation_dataset,
 )
-from .pointwise import DEFAULT_RERANKER, RERANKERS
+from .pointwise import DEFAULT_RERANKER
 
 
 def load_scores(path):
@@ -81,7 +82,7 @@ def baseline_rankings(args, dataset, queries, rows):
 
 def evaluate_saved(args):
     is_listwise = args.method == "listwise"
-    default_model = Qwen38Listwise.NAME if is_listwise else DEFAULT_RERANKER
+    default_model = QwenListwise.DEFAULT_SERVING_NAME if is_listwise else DEFAULT_RERANKER
     output_dir = rerank_dir(args, args.method, args.reranker_model_name or default_model)
     path = args.scores or output_dir / "rerank_scores.jsonl"
     rows = load_scores(path)
@@ -113,12 +114,13 @@ def main(argv=None):
     cli = rerank_parser("Build rankings and evaluate saved reranker inference", topk=None)
     cli.add_argument("method", nargs="?", choices=("pointwise", "listwise"), default="pointwise")
     cli.add_argument(
-        "--reranker-model-name", choices=(*RERANKERS, Qwen38Listwise.NAME),
+        "--reranker-model-name",
         help="Model name used for the inference output path",
     )
     cli.add_argument("--scores", type=Path, help="Override the input rerank_scores.jsonl file")
     args = cli.parse_args(argv)
     try:
+        validate_evaluation_dataset(args)
         evaluate_saved(args)
     except (OSError, ValueError) as error:
         cli.error(str(error))
