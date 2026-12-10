@@ -21,7 +21,7 @@ Use bash run.sh COMMAND --help for stage options. See README.md for environment 
 
 Dataset options:
   --dataset-name mmdocir
-  --dataset-name docscope --split test
+  --dataset-name docscope             (default split: all)
   --dataset-name longdocurl
   --dataset-name vidore_v3 --subset finance_en
 
@@ -36,7 +36,7 @@ The visual encoder comes first.
   --embedding-model-name jina-embeddings-v4 --text-embedding-model-name Qwen3-VL-Embedding-8B
 
 Examples:
-  bash run.sh prepare --dataset-name docscope --split test --stage summary
+  bash run.sh prepare --dataset-name docscope --stage summary
   bash run.sh retrieve-fusion --dataset-name mmdocir --methods rrf softmax
   bash run.sh rerank listwise --dataset-name mmdocir
 HELP

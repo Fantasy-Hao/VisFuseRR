@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import pymupdf
 
 from common.pages import RENDER_DPI, candidate_span, normalize_box, pdf_text, render_pages, selected_pdf_pages
+from common.paths import DEFAULT_DOCSCOPE_SPLIT
 from common.runtime import report_progress
 
 SPLITS = ("dev", "test", "test-unseen", "all")
@@ -15,7 +16,7 @@ SPLITS = ("dev", "test", "test-unseen", "all")
 class DocScope:
     candidate_ids = staticmethod(candidate_span)
 
-    def __init__(self, root, *, split="test"):
+    def __init__(self, root, *, split=DEFAULT_DOCSCOPE_SPLIT):
         self.pdf_dir = root / "pdfs"
         with (root / "benchmark.json").open(encoding="utf-8-sig") as stream:
             entries = json.load(stream)

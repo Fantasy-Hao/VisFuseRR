@@ -13,7 +13,7 @@ from operator import itemgetter
 from PIL import Image
 
 from .files import read_page_records, read_record
-from .paths import DEFAULT_TEXT_MODE, dataset_folder, prepared_dir
+from .paths import DEFAULT_TEXT_MODE, dataset_folder, docscope_split, prepared_dir
 
 RENDER_DPI = 144
 SUMMARY_MODEL = "DeepSeek-V4.1-Flash-1017"
@@ -78,7 +78,7 @@ def selected_pages(dataset, queries):
 def corpus_pages(args, dataset, queries):
     ids = selected_pages(dataset, queries)
     remaining = getattr(dataset, "include_remaining_documents", None)
-    if remaining is not None and args.dataset_name == "docscope" and args.split == "all" and args.limit is None:
+    if remaining is not None and args.dataset_name == "docscope" and docscope_split(args) == "all" and args.limit is None:
         ids = sorted([*ids, *remaining()])
     return ids
 

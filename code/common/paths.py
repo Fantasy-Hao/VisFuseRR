@@ -4,6 +4,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TEXT_MODE = "vlm+ocr"
+DEFAULT_DOCSCOPE_SPLIT = "all"
+
+
+def docscope_split(args):
+    return args.split or DEFAULT_DOCSCOPE_SPLIT
 
 
 def prepared_dir(args):
@@ -49,7 +54,7 @@ def results_dir(args, artifact_dir):
 def dataset_folder(args):
     folder = Path(args.dataset_name)
     if args.dataset_name == "docscope":
-        return folder / (args.split or "test")
+        return folder / docscope_split(args)
     if args.dataset_name == "vidore_v3":
         subset = getattr(args, "subset", None)
         if subset and (not subset.isascii() or not subset.replace("_", "").isalnum()):

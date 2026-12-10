@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from common.paths import ROOT, dataset_root
+from common.paths import DEFAULT_DOCSCOPE_SPLIT, ROOT, dataset_root, docscope_split
 from common.runtime import positive_int
 
 from .docscope import DocScope, SPLITS
@@ -23,7 +23,7 @@ def parser(description):
     cli = argparse.ArgumentParser(description=description)
     cli.add_argument("--dataset-name", choices=DATASETS, default="mmdocir")
     cli.add_argument("--dataset", type=Path, help="Override the local dataset directory")
-    cli.add_argument("--split", choices=SPLITS, help="DocScope split (default: test)")
+    cli.add_argument("--split", choices=SPLITS, help=f"DocScope split (default: {DEFAULT_DOCSCOPE_SPLIT})")
     cli.add_argument("--subset", help="ViDoRe V3 corpus suffix, e.g. finance_en (default: all local corpora)")
     cli.add_argument("--limit", type=positive_int, help="Use the first N queries")
     cli.add_argument("--output", type=Path, default=ROOT / "output", help="Inference output directory")
@@ -42,5 +42,5 @@ def dataset_from_args(args):
     if name == "vidore_v3":
         return adapter(root, subset=subset)
     if name == "docscope":
-        return adapter(root, split=args.split or "test")
+        return adapter(root, split=docscope_split(args))
     return adapter(root)
