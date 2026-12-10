@@ -8,7 +8,7 @@ import numpy as np
 
 from common.pages import TEXT_STAGES, corpus_pages, load_page_text, open_rgb, ordered_page_images
 from common.paths import DEFAULT_TEXT_MODE, ROOT, dataset_folder, text_mode
-from common.runtime import IMAGE_SIZE, local_device, local_options, report_progress
+from common.runtime import IMAGE_SIZE, local_device, local_options, positive_int, report_progress
 from dataset import dataset_from_args, parser
 
 from .embeddings import archive_path, save_embeddings
@@ -38,10 +38,8 @@ class Qwen3VLEmbedding:
             raise ValueError(f"Incomplete embedding checkpoint: {info['missing_keys'][:5]}")
         self.model = model.to(self.device).eval()
 
-    def encode_batch(self, items, role):
-        from qwen_vl_utils import process_vision_info
-
-        conversations = [
+    def conversations(self, items):
+        return [
             [
                 {"role": "system", "content": [{"type": "text", "text": INSTRUCTION}]},
                 {"role": "user", "content": [
@@ -51,6 +49,11 @@ class Qwen3VLEmbedding:
             ]
             for item in items
         ]
+
+    def encode_batch(self, items, role):
+        from qwen_vl_utils import process_vision_info
+
+        conversations = self.conversations(items)
         text = self.processor.apply_chat_template(
             conversations, add_generation_prompt=True, tokenize=False,
         )
@@ -120,26 +123,42 @@ def encoder_options(cli):
     )
 
 
-def encode_items(model, items, batch_size, role, label, count):
+def encode_items(model, items, batch_size, role, label, count, *, reduce_on_oom=False):
+    from torch.cuda import OutOfMemoryError, empty_cache
+
     items = iter(items)
     encoded = None
     processed = 0
-    report_progress(label, 0, count, every=batch_size * 10)
-    while batch := list(islice(items, batch_size)):
-        vectors = np.asarray(model.encode_batch(batch, role), dtype=np.float32)
-        if (
-            vectors.ndim != 2 or vectors.shape[0] != len(batch)
-            or not np.isfinite(vectors).all() or not vectors.any(axis=1).all()
-        ):
-            raise ValueError(f"{label}: model returned invalid embeddings")
-        if encoded is None:
-            encoded = np.empty((count, vectors.shape[1]), dtype=np.float32)
-        end = processed + len(batch)
-        if end > count or vectors.shape[1] != encoded.shape[1]:
-            raise ValueError(f"{label}: unexpected embedding count or dimension")
-        encoded[processed:end] = vectors
-        processed = end
-        report_progress(label, processed, count, every=batch_size * 10)
+    progress_interval = batch_size * 10
+    pending = []
+    report_progress(label, 0, count, every=progress_interval)
+    while pending or (pending := list(islice(items, batch_size))):
+        batch = pending[:batch_size]
+        try:
+            vectors = np.asarray(model.encode_batch(batch, role), dtype=np.float32)
+        except OutOfMemoryError:
+            if not reduce_on_oom or len(batch) == 1:
+                raise
+        else:
+            if (
+                vectors.ndim != 2 or vectors.shape[0] != len(batch)
+                or not np.isfinite(vectors).all() or not vectors.any(axis=1).all()
+            ):
+                raise ValueError(f"{label}: model returned invalid embeddings")
+            if encoded is None:
+                encoded = np.empty((count, vectors.shape[1]), dtype=np.float32)
+            end = processed + len(batch)
+            if end > count or vectors.shape[1] != encoded.shape[1]:
+                raise ValueError(f"{label}: unexpected embedding count or dimension")
+            encoded[processed:end] = vectors
+            processed = end
+            del pending[:len(batch)]
+            del batch
+            report_progress(label, processed, count, every=progress_interval)
+            continue
+        batch_size = max(1, len(batch) // 2)
+        empty_cache()
+        print(f"{label}: CUDA OOM, retrying with batch size {batch_size}", flush=True)
     if encoded is None or processed != count:
         raise ValueError(f"{label}: expected {count} embeddings, got {processed}")
     return encoded
@@ -173,23 +192,28 @@ def encode(args):
     text_name = args.text_embedding_model_name or visual_name
     visual_path = args.embedding_model or ROOT / "model" / visual_name
     text_path = args.text_embedding_model or (visual_path if text_name == visual_name else ROOT / "model" / text_name)
+    text_batch_size = args.text_batch_size or args.batch_size
+    image_batch_size = args.image_batch_size or args.batch_size
 
     def encode_queries(model, label):
         inputs = ({"type": "text", "text": query["query"] or "NULL"} for query in queries)
-        return encode_items(model, inputs, args.batch_size, "query", label, len(queries))
+        return encode_items(model, inputs, text_batch_size, "query", label, len(queries),
+                            reduce_on_oom=args.reduce_batch_on_oom)
 
     print(f"Loading visual encoder {visual_name}", flush=True)
     embedder = EMBEDDERS[visual_name](visual_path, args.device)
     visual_queries = encode_queries(embedder, "Visual queries")
     with closing(image_inputs(dataset, pages)) as images:
-        image_vectors = encode_items(embedder, images, args.batch_size, "image", "Page images", len(pages))
+        image_vectors = encode_items(embedder, images, image_batch_size, "image", "Page images", len(pages),
+                                     reduce_on_oom=args.reduce_batch_on_oom)
     if text_name != visual_name or text_path.resolve() != visual_path.resolve():
         del embedder
         print(f"Loading text encoder {text_name}", flush=True)
         embedder = EMBEDDERS[text_name](text_path, args.device)
     text_queries = encode_queries(embedder, "Text queries")
     text_inputs = ({"type": "text", "text": embedding_text(page)} for page in pages.values())
-    text_vectors = encode_items(embedder, text_inputs, args.batch_size, "passage", "Page text", len(pages))
+    text_vectors = encode_items(embedder, text_inputs, text_batch_size, "passage", "Page text", len(pages),
+                                reduce_on_oom=args.reduce_batch_on_oom)
     if visual_queries.shape[1] != image_vectors.shape[1] or text_queries.shape[1] != text_vectors.shape[1]:
         raise ValueError("Query and page dimensions disagree within a retrieval modality")
 
@@ -209,6 +233,9 @@ def main(argv=None):
     cli.add_argument("--ocr-dir", type=Path, help="Read OCR from an existing directory containing records.jsonl and settings.json")
     cli.add_argument("--embeddings", type=Path, help="Output .npz file for both query and page modalities")
     local_options(cli)
+    cli.add_argument("--text-batch-size", type=positive_int, help="Override batch size for page text and queries")
+    cli.add_argument("--image-batch-size", type=positive_int, help="Override batch size for page images")
+    cli.add_argument("--reduce-batch-on-oom", action="store_true", help="Retry the current batch at a smaller size on CUDA OOM")
     try:
         encode(cli.parse_args(argv))
     except (OSError, ValueError, ImportError, RuntimeError) as error:
