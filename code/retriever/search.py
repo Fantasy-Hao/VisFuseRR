@@ -9,7 +9,7 @@ import numpy as np
 
 from common.files import atomic_output, write_json, write_json_line
 from common.pages import group_candidates, text_sources
-from common.paths import dataset_folder, results_dir, text_mode
+from common.paths import query_dataset_folder, results_dir, text_mode
 from common.runtime import positive_int, report_progress
 from dataset import dataset_from_args, parser
 
@@ -107,7 +107,7 @@ def candidate_record(pool, scores, order, *, page_metadata=None):
 
 
 def load_search_inputs(args):
-    print(f"Loading {dataset_folder(args)} queries", flush=True)
+    print(f"Loading {query_dataset_folder(args)} queries", flush=True)
     dataset = dataset_from_args(args)
     queries, _ = dataset.load(args.limit)
     if not queries:
@@ -134,7 +134,7 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
     mode = text_mode(args)
     report_progress(label, 0, len(queries), every=100)
     metadata = {
-        "dataset": dataset_folder(args).as_posix(),
+        "dataset": query_dataset_folder(args).as_posix(),
         "search_scope": "benchmark_corpus" if vidore or args.dataset_name == "tat_dqa" else "document",
         "candidate_pool": {
             "method": "union",

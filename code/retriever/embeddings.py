@@ -6,7 +6,7 @@ import numpy as np
 
 from common.files import atomic_output
 from common.pages import query_key, text_sources
-from common.paths import dataset_folder, dataset_root, retrieval_dir, text_mode
+from common.paths import dataset_root, query_dataset_folder, retrieval_dir, text_mode
 
 REQUIRED_FIELDS = {
     "selection", "text_model", "text_sources", "query_ids", "query_keys", "page_ids",
@@ -25,7 +25,7 @@ class Embeddings:
 
 def archive_selection(args):
     directory = dataset_root(args)
-    return [dataset_folder(args).as_posix(), str(directory.resolve()), args.embedding_model_name]
+    return [query_dataset_folder(args).as_posix(), str(directory.resolve()), args.embedding_model_name]
 
 
 def archive_path(args):

@@ -1,4 +1,4 @@
-"""ViDoRe V3 page retrieval within each benchmark corpus."""
+"""ViDoRe V3 page retrieval using each corpus's original query language."""
 
 from collections import defaultdict
 
@@ -21,6 +21,18 @@ def rows(paths, columns):
         with pq.ParquetFile(path) as parquet:
             for batch in parquet.iter_batches(batch_size=32, columns=columns):
                 yield from batch.to_pylist()
+
+
+def corpus_language(corpus, doc_ids):
+    metadata = rows(shards(corpus, "documents_metadata"), ["doc_id", "doc_language"])
+    languages = defaultdict(set)
+    for row in metadata:
+        if row["doc_id"] in doc_ids:
+            languages[row["doc_id"]].add((row["doc_language"] or "").strip().casefold())
+    original_languages = set().union(*languages.values())
+    if languages.keys() != doc_ids or len(original_languages) != 1 or "" in original_languages:
+        raise ValueError(f"Expected one original document language for all pages in {corpus}")
+    return original_languages.pop()
 
 
 def load_qrels(corpus, page_index, boxes=None):
@@ -70,6 +82,7 @@ class ViDoReV3:
             page_ids = [row["corpus_id"] for row in page_rows]
             if not page_ids or len(set(page_ids)) != len(page_ids):
                 raise ValueError(f"Empty corpus or duplicate page IDs in {corpus}")
+            language = corpus_language(corpus, {row["doc_id"] for row in page_rows})
             index = {uid: offset + i for i, uid in enumerate(page_ids)}
             end = offset + len(page_ids)
             span = range(offset, end)
@@ -85,6 +98,7 @@ class ViDoReV3:
                     for page in rows(paths, ["corpus_id", "markdown"])
                 )
             seen = set()
+            first_query = len(queries)
             columns = ["query_id", "query", "language"] + (["answer"] if include_layouts else [])
             for row in rows(shards(corpus, "queries"), columns):
                 source_id = row["query_id"]
@@ -94,6 +108,8 @@ class ViDoReV3:
                 rel = qrels.get(source_id)
                 if not rel:
                     raise ValueError(f"No positive page judgments for query {source_id} in {corpus}")
+                if (row["language"] or "").strip().casefold() != language:
+                    continue
                 queries.append({
                     "qid": len(queries),
                     "source_qid": f"{name}:{source_id}",
@@ -113,6 +129,8 @@ class ViDoReV3:
                     return queries, texts
             if set(qrels) - seen:
                 raise ValueError(f"Unexpected query IDs in qrels for {corpus}")
+            if len(queries) == first_query:
+                raise ValueError(f"No {language} queries in {corpus}")
             offset = end
         return queries, texts
 

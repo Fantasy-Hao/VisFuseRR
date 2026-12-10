@@ -41,7 +41,14 @@ def experiment_folder(args):
     mode = text_mode(args)
     if mode != DEFAULT_TEXT_MODE:
         name += f"_{mode}"
-    return dataset_folder(args) / name
+    return query_dataset_folder(args) / name
+
+
+def query_dataset_folder(args):
+    folder = dataset_folder(args)
+    if args.dataset_name == "vidore_v3":
+        return folder / "original_language"
+    return folder
 
 
 def results_dir(args, artifact_dir):

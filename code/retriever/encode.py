@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from common.pages import TEXT_STAGES, corpus_pages, load_page_text, open_rgb, ordered_page_images
-from common.paths import DEFAULT_TEXT_MODE, ROOT, dataset_folder, text_mode
+from common.paths import DEFAULT_TEXT_MODE, ROOT, query_dataset_folder, text_mode
 from common.runtime import IMAGE_SIZE, local_device, local_options, positive_int, report_progress
 from dataset import dataset_from_args, parser
 
@@ -182,7 +182,7 @@ def embedding_text(page):
 def encode(args):
     path = archive_path(args)
     mode = text_mode(args)
-    print(f"Loading {dataset_folder(args)} queries and page text ({mode})", flush=True)
+    print(f"Loading {query_dataset_folder(args)} queries and page text ({mode})", flush=True)
     dataset = dataset_from_args(args)
     queries, _ = dataset.load(args.limit)
     if not queries:

@@ -72,7 +72,7 @@ for job in "${jobs[@]}"; do
       ;;
     vidore_v3)
       args+=(--dataset "$vidore_dir")
-      selection=vidore_v3/all
+      selection=vidore_v3/all/original_language
       ;;
   esac
 

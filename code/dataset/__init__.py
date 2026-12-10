@@ -26,7 +26,7 @@ def parser(description):
     cli.add_argument("--dataset-name", choices=DATASETS, default="mmdocir")
     cli.add_argument("--dataset", type=Path, help="Override the local dataset directory")
     cli.add_argument("--split", choices=SPLITS, help=f"DocScope split (default: {DEFAULT_DOCSCOPE_SPLIT})")
-    cli.add_argument("--subset", help="ViDoRe V3 corpus suffix, e.g. finance_en (default: all local corpora)")
+    cli.add_argument("--subset", help="ViDoRe V3 corpus suffix, e.g. finance_en (default: all local corpora, original-language queries)")
     cli.add_argument("--limit", type=positive_int, help="Use the first N queries")
     cli.add_argument("--output", type=Path, default=ROOT / "output", help="Inference output directory")
     return cli
