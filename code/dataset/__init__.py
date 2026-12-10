@@ -25,7 +25,6 @@ def parser(description):
     cli.add_argument("--dataset", type=Path, help="Override the local dataset directory")
     cli.add_argument("--split", choices=SPLITS, help="DocScope split (default: test)")
     cli.add_argument("--subset", help="ViDoRe V3 corpus suffix, e.g. finance_en (default: all local corpora)")
-    cli.add_argument("--language", help="ViDoRe V3 query language, e.g. english (default: all)")
     cli.add_argument("--limit", type=positive_int, help="Use the first N queries")
     cli.add_argument("--output", type=Path, default=ROOT / "output", help="Inference output directory")
     return cli
@@ -33,15 +32,15 @@ def parser(description):
 
 def dataset_from_args(args):
     root = dataset_root(args)
-    subset, language = getattr(args, "subset", None), getattr(args, "language", None)
+    subset = getattr(args, "subset", None)
     name = args.dataset_name
     if name != "docscope" and args.split is not None:
         raise ValueError("--split applies to DocScope")
-    if name != "vidore_v3" and (subset is not None or language is not None):
-        raise ValueError("--subset and --language apply to ViDoRe V3")
+    if name != "vidore_v3" and subset is not None:
+        raise ValueError("--subset applies to ViDoRe V3")
     adapter = DATASETS[name]
     if name == "vidore_v3":
-        return adapter(root, subset=subset, language=language)
+        return adapter(root, subset=subset)
     if name == "docscope":
         return adapter(root, split=args.split or "test")
     return adapter(root)

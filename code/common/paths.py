@@ -15,8 +15,8 @@ def dataset_root(args):
     return args.dataset or ROOT / "data" / name
 
 
-def embedding_folder(model_name):
-    return "Qwen3VLEmb8B" if model_name == "Qwen3-VL-Embedding-8B" else model_name
+def model_folder(model_name):
+    return model_name.replace("/", "_").lower()
 
 
 def retrieval_dir(args):
@@ -30,12 +30,12 @@ def text_mode(args):
 def experiment_folder(args):
     visual = args.embedding_model_name
     text = getattr(args, "text_embedding_model_name", None) or visual
-    name = embedding_folder(visual)
+    name = model_folder(visual)
     if text != visual:
-        name += f"__text-{embedding_folder(text)}"
+        name += f"_{model_folder(text)}"
     mode = text_mode(args)
     if mode != DEFAULT_TEXT_MODE:
-        name += f"__{mode}"
+        name += f"_{mode}"
     return dataset_folder(args) / name
 
 
@@ -52,9 +52,7 @@ def dataset_folder(args):
         return folder / (args.split or "test")
     if args.dataset_name == "vidore_v3":
         subset = getattr(args, "subset", None)
-        language = getattr(args, "language", None)
-        for selector in (subset, language):
-            if selector and (not selector.isascii() or not selector.replace("_", "").isalnum()):
-                raise ValueError("ViDoRe subset and language must use letters, digits or underscores")
-        return folder / (subset.removeprefix("vidore_v3_") if subset else "all") / (language or "all")
+        if subset and (not subset.isascii() or not subset.replace("_", "").isalnum()):
+            raise ValueError("ViDoRe subset must use letters, digits or underscores")
+        return folder / (subset.removeprefix("vidore_v3_") if subset else "all")
     return folder

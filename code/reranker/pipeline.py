@@ -5,11 +5,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
-from urllib.parse import quote
 
 from common.files import iter_jsonl, write_jsonl
 from common.pages import group_candidates, ordered_page_images, query_key
-from common.paths import experiment_folder, retrieval_dir
+from common.paths import experiment_folder, model_folder, retrieval_dir
 from common.runtime import positive_int, report_progress
 from dataset import dataset_from_args, parser
 from retriever import CANDIDATES_FILENAME, DENSE_GQR_DIR
@@ -63,8 +62,7 @@ def candidate_rankings(dataset, queries, path, topk):
 
 
 def rerank_dir(args, method, model_name):
-    model_dir = quote(model_name, safe="/" if method == "listwise" else "")
-    return args.output / "reranker" / experiment_folder(args) / "rerank" / method / model_dir
+    return args.output / "reranker" / experiment_folder(args) / method / model_folder(model_name)
 
 
 def retrieval_candidates_path(args):

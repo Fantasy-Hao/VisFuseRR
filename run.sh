@@ -23,7 +23,7 @@ Dataset options:
   --dataset-name mmdocir
   --dataset-name docscope --split test
   --dataset-name longdocurl
-  --dataset-name vidore_v3 --subset finance_en --language english
+  --dataset-name vidore_v3 --subset finance_en
 
 Run prepare --stage summary and prepare --stage ocr with the same dataset options.
 Use the same encoder selection for encode, retrieve, retrieve-fusion and reranking.

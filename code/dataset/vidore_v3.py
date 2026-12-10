@@ -39,8 +39,7 @@ def load_qrels(corpus, page_index):
 class ViDoReV3:
     candidate_ids = staticmethod(candidate_span)
 
-    def __init__(self, root, *, subset=None, language=None):
-        self.language = language
+    def __init__(self, root, *, subset=None):
         subset_name = subset.removeprefix(PREFIX) if subset is not None else None
         corpora = [root] if (root / "corpus").is_dir() else sorted(root.glob(f"{PREFIX}*"))
         self.corpora = [
@@ -80,8 +79,6 @@ class ViDoReV3:
                 if source_id in seen:
                     raise ValueError(f"Duplicate query ID {source_id} in {corpus}")
                 seen.add(source_id)
-                if self.language and self.language != row["language"]:
-                    continue
                 rel = qrels.get(source_id)
                 if not rel:
                     raise ValueError(f"No positive page judgments for query {source_id} in {corpus}")
