@@ -12,7 +12,7 @@ from operator import itemgetter
 
 from PIL import Image
 
-from .files import read_record
+from .files import read_page_records, read_record
 from .paths import DEFAULT_TEXT_MODE, dataset_folder, prepared_dir
 
 RENDER_DPI = 144
@@ -134,29 +134,6 @@ class PageText:
             raise ValueError(f"Prepared text for page {uid} belongs to a different image. Rebuild the page cache.")
 
 
-BACKEND_SETTINGS = ("max_tokens", "endpoint")
-
-
-def same_settings(saved, settings):
-    def relevant(values):
-        if not isinstance(values, dict):
-            return None
-        return {key: value for key, value in values.items() if key not in BACKEND_SETTINGS}
-
-    return relevant(saved) == relevant(settings)
-
-
-def cached_text(record, uid, settings):
-    text = record.get("text")
-    if (
-        record.get("page_uid") != uid or not same_settings(record.get("settings"), settings)
-        or not isinstance(text, str) or not record.get("image_sha256")
-        or (settings["model"] == SUMMARY_MODEL and not text.strip())
-    ):
-        return None
-    return text
-
-
 def text_sources(mode):
     return [STAGE_MODELS[stage] for stage in TEXT_STAGES[mode]]
 
@@ -176,20 +153,18 @@ def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE):
             raise ValueError(f"Missing {stage} preparation in {target}. Run bash run.sh prepare --stage {stage}.")
         if settings.get("dataset") != dataset:
             raise ValueError(f"Prepared text in {target} belongs to a different dataset selection")
-        stages[stage] = target, settings
-
+        stages[stage] = target, read_page_records(target)
     pages = {}
     for uid in page_ids:
         texts = {}
         digest = None
-        for stage, (target, settings) in stages.items():
-            record = read_record(target / f"{uid}.json")
-            text = cached_text(record, uid, settings)
-            if text is None:
+        for stage, (target, records) in stages.items():
+            record = records.get(uid)
+            if record is None or (stage == "summary" and not record["text"].strip()):
                 raise ValueError(f"Page {uid} has incomplete preparation in {target}")
             if digest is not None and digest != record["image_sha256"]:
                 raise ValueError(f"Page {uid} has mismatched source images in {summary_dir} and {ocr_dir}")
-            texts[stage] = text
+            texts[stage] = record["text"]
             digest = record["image_sha256"]
         pages[uid] = PageText(texts.get("summary"), texts.get("ocr"), digest)
     return pages

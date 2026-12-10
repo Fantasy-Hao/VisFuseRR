@@ -6,7 +6,7 @@ usage() {
   cat <<'HELP'
 Usage: bash run.sh COMMAND [OPTIONS]
 
-  serve-ocr           Start the optional OCR recognition service
+  serve-ocr           Start the full PaddleOCR page parsing service on the OCR server
   prepare             Generate AutoDL page summaries and/or OCR Markdown
   encode              Encode queries, images and page text into an NPZ archive
   retrieve            Search with Dense GQR (aliases: retrieve-dense-gqr, retrieve-gqr)
@@ -54,11 +54,7 @@ serve_model() {
 }
 
 serve_ocr() {
-  serve_model ./model/PaddleOCR-VL-1.8 \
-    --served-model-name PaddleOCR-VL-1.8-0.9B \
-    --host 127.0.0.1 --port 8118 \
-    --trust-remote-code --max-num-batched-tokens 16384 \
-    --no-enable-prefix-caching --mm-processor-cache-gb 0 "$@"
+  exec paddlex --serve --pipeline PaddleOCR-VL-1.8 "$@"
 }
 
 serve_listwise() {

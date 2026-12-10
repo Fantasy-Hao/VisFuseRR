@@ -33,6 +33,66 @@ def read_jsonl(path):
     return list(iter_jsonl(path))
 
 
+def read_page_records(directory, *, recover=False):
+    """Read page JSONL. The caller holds the output lock when recovering a torn tail."""
+    path = directory / "records.jsonl"
+    if not path.exists():
+        return {}
+    records = {}
+    mode = "r+b" if recover else "rb"
+    with path.open(mode) as stream:
+        number = 0
+        while True:
+            position = stream.tell()
+            line = stream.readline()
+            if not line:
+                break
+            number += 1
+            try:
+                record = json.loads(line.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                if not line.endswith(b"\n"):
+                    if not recover:
+                        raise ValueError(f"Incomplete final record in {path}:{number}") from error
+                    stream.truncate(position)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    print(f"Discarded incomplete final record in {path}", flush=True)
+                    break
+                raise ValueError(f"Invalid page record at {path}:{number}: {error}") from error
+            try:
+                if not isinstance(record, dict):
+                    raise ValueError("Expected a JSON object")
+                uid = record["page_uid"]
+                digest = record["image_sha256"]
+                if (
+                    set(record) != {"page_uid", "image_sha256", "text"}
+                    or type(uid) is not int or uid < 0
+                    or not isinstance(digest, str) or len(digest) != 64
+                    or any(character not in "0123456789abcdef" for character in digest)
+                    or not isinstance(record["text"], str)
+                ):
+                    raise ValueError("Expected page_uid, SHA-256 and text")
+                if uid in records:
+                    raise ValueError(f"Duplicate page_uid {uid}")
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"Invalid page record at {path}:{number}: {error}") from error
+            records[uid] = record
+            if recover and not line.endswith(b"\n"):
+                stream.write(b"\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+    return records
+
+
+def append_jsonl(path, record):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as stream:
+        write_json_line(stream, record)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 @contextmanager
 def atomic_output(path, mode="w", **kwargs):
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -89,11 +89,9 @@ class MMDocIR:
         return {uid: sorted(page_boxes) for uid, page_boxes in boxes.items()}
 
     def images(self, ids):
-        """Yield selected (page ID, image bytes) in page order."""
         pending = set(ids)
         if not pending:
             return
-        # Stream large image column chunks instead of buffering a whole row group.
         with pq.ParquetFile(self.pages_path, buffer_size=1024 * 1024, pre_buffer=False) as pages:
             if min(pending) < 0 or max(pending) >= pages.metadata.num_rows:
                 raise IndexError("Image page UID outside parquet")

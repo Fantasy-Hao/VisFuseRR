@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from common.files import write_json
+from common.files import write_json, write_jsonl
 from common.pages import OCR_MODEL, SUMMARY_MODEL, candidate_span, corpus_pages, load_page_text
 from dataset import parser
 from retriever.embeddings import archive_path, load_embeddings, save_embeddings
@@ -48,9 +48,9 @@ class RetrievalTests(unittest.TestCase):
                 settings = {"dataset": "mmdocir", "model": model}
                 digest = sha256(b"page image").hexdigest()
                 write_json(cache / "settings.json", settings)
-                write_json(cache / "7.json", {
-                    "page_uid": 7, "image_sha256": digest, "settings": settings, "text": text,
-                })
+                write_jsonl(cache / "records.jsonl", [{
+                    "page_uid": 7, "image_sha256": digest, "text": text,
+                }])
 
                 page = load_page_text(args, [7], mode=mode)[7]
                 self.assertEqual((page.summary, page.ocr), (summary, ocr))
@@ -65,8 +65,8 @@ class RetrievalTests(unittest.TestCase):
             for stage, model, text in (("summary", SUMMARY_MODEL, "Summary"), ("ocr", OCR_MODEL, "")):
                 settings = {"dataset": "mmdocir", "model": model}
                 write_json(root / stage / "settings.json", settings)
-                record = {"page_uid": 7, "image_sha256": digest, "settings": settings, "text": text}
-                write_json(root / stage / "7.json", record)
+                record = {"page_uid": 7, "image_sha256": digest, "text": text}
+                write_jsonl(root / stage / "records.jsonl", [record])
 
             page = load_page_text(args, [7])[7]
             self.assertEqual((page.summary, page.ocr), ("Summary", ""))
@@ -74,7 +74,7 @@ class RetrievalTests(unittest.TestCase):
             page.verify_image(7, binary)
             with self.assertRaisesRegex(ValueError, "different image"):
                 page.verify_image(7, b"changed image")
-            write_json(root / "ocr" / "7.json", {**record, "image_sha256": "different"})
+            write_jsonl(root / "ocr" / "records.jsonl", [{**record, "image_sha256": "b" * 64}])
             with self.assertRaisesRegex(ValueError, "mismatched source images"):
                 load_page_text(args, [7])
 
@@ -92,16 +92,16 @@ class RetrievalTests(unittest.TestCase):
             ):
                 settings = {"dataset": "mmdocir", "model": model}
                 write_json(cache / "settings.json", settings)
-                write_json(cache / "7.json", {
-                    "page_uid": 7, "image_sha256": digest, "settings": settings, "text": text,
-                })
+                write_jsonl(cache / "records.jsonl", [{
+                    "page_uid": 7, "image_sha256": digest, "text": text,
+                }])
 
             page = load_page_text(args, [7])[7]
             self.assertEqual(
                 embedding_text(page), "# Page summary\nMap legend and units\n\n# Page OCR\nTable row with exact value",
             )
-            record = {"page_uid": 7, "image_sha256": "different", "settings": settings, "text": "OCR"}
-            write_json(args.ocr_dir / "7.json", record)
+            record = {"page_uid": 7, "image_sha256": "b" * 64, "text": "OCR"}
+            write_jsonl(args.ocr_dir / "records.jsonl", [record])
             with self.assertRaisesRegex(ValueError, "mismatched source images"):
                 load_page_text(args, [7])
 

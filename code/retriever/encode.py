@@ -206,7 +206,7 @@ def main(argv=None):
     cli.add_argument("--embedding-model", type=Path, help="Override the local model directory")
     cli.add_argument("--text-embedding-model", type=Path, help="Override the local text encoder directory")
     cli.add_argument("--prepared", type=Path, help="Override the prepared page cache")
-    cli.add_argument("--ocr-dir", type=Path, help="Read OCR from an existing cache directory containing settings.json")
+    cli.add_argument("--ocr-dir", type=Path, help="Read OCR from an existing directory containing records.jsonl and settings.json")
     cli.add_argument("--embeddings", type=Path, help="Output .npz file for both query and page modalities")
     local_options(cli)
     try:

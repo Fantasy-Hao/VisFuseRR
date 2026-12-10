@@ -41,62 +41,42 @@
 
 ViDoRe V3 默认处理本地发现的所有子集和语言。每个子集保留自己的搜索范围，内部页面 ID 分开分配。分级 NDCG 使用 qrels 等级及 TREC 线性增益，Precision 和 MAP 也使用 TREC 的截断口径。召回和命中将正等级当作相关。编码与检索阶段的页面输入是生成的页面文本和原始页面图像。
 
-| 用途 | 本地目录 |
+| 用途 | 权重位置 |
 |---|---|
-| PaddleOCR 识别 | `model/PaddleOCR-VL-1.8/` |
-| PaddleOCR 页面解析依赖 | `model/PP-DocLayoutV4/` |
+| PaddleOCR 识别和版面解析 | OCR 服务器上的 `PaddleOCR-VL-1.8` 与 `PP-DocLayoutV4` |
 | 两路支持的 dense 编码器 | `model/Qwen3-VL-Embedding-8B/`、`model/jina-embeddings-v4/` |
 
 ## 服务与依赖
 
-在 Linux 服务器的项目根目录使用 Python 3.11 运行。编码检索环境使用 PyTorch CUDA 12.8，OCR 环境使用 PaddlePaddle CUDA 12.6，两套 wheel 依赖不同版本的 NVIDIA 库。vLLM 服务使用各模型官方推荐的环境，并从 `model/` 读取本地权重。[PyTorch 安装](https://pytorch.org/get-started/previous-versions/) · [PaddlePaddle CUDA 12.6 软件源](https://www.paddlepaddle.org.cn/packages/stable/cu126/paddlepaddle-gpu/)
+页面准备客户端使用 Python 3.10 以上版本，通过 HTTP 提交页面。摘要固定调用 AutoDL 的 `DeepSeek-V4.1-Flash-1017`，OCR 固定调用服务器部署的 PaddleOCR-VL-1.8 完整文档解析服务。布局、表格、图表和文字识别都在 OCR 服务器执行。
+
+```bash
+python -m pip install -r requirements-ocr.txt
+export AUTODL_API_KEY='your-key'
+export PADDLEOCR_URL='http://your-ocr-server:8080'
+```
+
+这两个变量可放在根目录 `.env`，启动时只补齐进程中尚未设置的变量。`PADDLEOCR_URL` 指向提供 `POST /layout-parsing` 的服务根地址。OCR 服务器使用 Python 3.11 和官方支持的 PaddlePaddle GPU CUDA wheel 安装 PaddleOCR-VL 与文档解析依赖。下面的 CUDA 12.6 安装命令可按服务器驱动与官方兼容矩阵调整。然后安装 PaddleX serving 并启动完整服务。[PaddleOCR-VL-1.8 官方说明](https://www.paddleocr.ai/main/version3.x/algorithm/PaddleOCR-VL/PaddleOCR-VL-1.8.html) · [完整文档解析服务与请求格式](https://www.paddleocr.ai/main/version3.x/pipeline_usage/PaddleOCR-VL.html)
+
+```bash
+# 在 OCR 服务器执行
+python3.11 -m venv .venv/ocr
+source .venv/ocr/bin/activate
+python -m pip install paddlepaddle-gpu==3.2.1 \
+  --index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
+python -m pip install 'paddleocr[doc-parser]==3.8.0'
+paddlex --install serving
+bash run.sh serve-ocr
+```
+
+摘要默认单请求并发，可设 `--summary-workers`。OCR 默认 4 个并发请求，可设 `--ocr-workers`，每页成功后立即追加一行并同步到磁盘。网络错误、限流和可恢复 HTTP 错误自动重试。生成失败的页面在重跑时继续处理。摘要截断时逐步提高 token 预算，完整返回且正文非空才写入。
+
+编码检索环境另行安装 PyTorch 与项目依赖。模型权重放在 `model/`。[PyTorch 安装说明](https://pytorch.org/get-started/previous-versions/)
 
 ```bash
 python3.11 -m venv .venv/retrieval
 .venv/retrieval/bin/python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 .venv/retrieval/bin/python -m pip install -r requirements.txt
-
-python3.11 -m venv .venv/ocr
-.venv/ocr/bin/python -m pip install paddlepaddle-gpu==3.2.1 \
-  --index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
-.venv/ocr/bin/python -m pip install -r requirements-ocr.txt
-```
-
-摘要通过两个远程 API 生成，两者是同一个模型，并行调用只是为了加快速度。默认的 AutoDL 调用 `DeepSeek-V4.1-Flash-1017`，密钥取自 `AUTODL_API_KEY`。SiliconFlow 调用 `deepseek-ai/DeepSeek-V4.1-Flash`，密钥取自 `SILICONFLOW_DEEPSEEK_API_KEY`，接口地址默认 `https://api.siliconflow.cn/v1`，可用 `SILICONFLOW_BASE_URL` 覆盖。每个摘要进程同时使用所有已设置密钥的 API，页面按顺序交给空闲的 API，结果写入同一个 `summary/` 缓存，页面 JSON 的 `source` 字段记录生成它的 API。客户端将页面作为 Base64 JPEG 发送，并关闭思考模式。摘要在远端执行，可以和本地 GPU OCR 同时运行。两份缓存齐全后再编码。
-
-密钥可以写入项目根目录的 `.env`，每行一个 `KEY=VALUE`，该文件已被 Git 忽略。`prepare` 启动时读取 `.env`，只补齐进程中尚未设置的变量。
-
-OCR 默认用 `PaddleOCRVL(pipeline_version="v1.8")` 直接执行，使用官方 Paddle 推理权重。布局组件负责 OCR 的阅读顺序和表格解析，图表识别使用同一个 VL 识别器，页面检索使用输出的 Markdown。选用服务式 OCR 时，在官方 PaddleOCR v1.8 vLLM 环境运行 `bash run.sh serve-ocr`，在 OCR 客户端环境运行 `bash run.sh prepare --stage ocr --ocr-url http://127.0.0.1:8118/v1`。客户端加载 `PP-DocLayoutV4`，服务端从 `model/PaddleOCR-VL-1.8/` 读取 vLLM 兼容权重。切换 OCR 后端时，为 `prepare` 和 `encode` 选用同一个新的 `--prepared` 目录，并在该目录生成摘要和 OCR。[PaddleOCR-VL-1.8 官方运行说明](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [PP-DocLayoutV4 官方权重](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4)
-
-Windows 本机配置好 OCR 虚拟环境后，可以在项目根目录通过 PowerShell 处理页面。下面先验证 MMDocIR 的第一条查询所覆盖的整份文档。
-
-```powershell
-$env:PYTHONPATH = 'code'
-$env:OMP_NUM_THREADS = '1'
-.\.venv\ocr\Scripts\python.exe -u -m retriever.prepare --dataset-name mmdocir --stage ocr --ocr-device gpu:0 --limit 1 --output output/ocr-gpu-validation
-```
-
-拍摄页存在倾斜或透视变形时，可加 `--ocr-layout-deform` 启用 PP-DocLayoutV4 的版面矫正。切换矫正选项时用新的 `--prepared` 或 `--output` 目录，缓存会记录该设置。[PaddleOCR 官方使用说明](https://www.paddleocr.ai/main/version3.x/pipeline_usage/PaddleOCR-VL.html)
-
-### 本机 GPU 与百度 AI Studio 混合 OCR
-
-`--ocr-backend hybrid` 使用一条本地 OCR 执行流和默认四个百度 OCR 作业槽，按内部页 ID 升序分配待处理页面，并行调用只是为了加快速度。两路都使用 PaddleOCR-VL-1.8，开启图表识别，逐页写入同一个 `ocr/` 缓存。页面 JSON 的 `source` 字段记录 `local` 或 `aistudio`。远程作业失败时默认重试到共 3 次，由 `--ocr-remote-attempts` 设置，仍失败的页改由本机处理。连续 8 页远程失败时，该数据集余下的页面才全部改由本机处理。重跑时自动跳过已完成的页，并可继续查询已提交的远程任务。[百度 AI Studio OCR](https://aistudio.baidu.com/paddleocr)
-
-混合模式需要 `PADDLE_OCR_TOKEN`，可写入 `.env`。摘要与 OCR 可在两个终端同时运行。两份缓存齐全后使用 `--text-mode 'vlm+ocr'` 编码。
-
-```bash
-mkdir -p logs
-set -o pipefail
-bash run.sh prepare --dataset-name docscope --split all --stage summary \
-  2>&1 | tee -a logs/summary-docscope.log
-```
-
-```bash
-mkdir -p logs
-set -o pipefail
-bash run.sh prepare --dataset-name docscope --split all --stage ocr \
-  --ocr-backend hybrid --ocr-device gpu:0 --ocr-remote-workers 4 \
-  2>&1 | tee -a logs/ocr-docscope.log
 ```
 
 ## 准备、编码和检索
@@ -112,8 +92,8 @@ read -rsp 'AutoDL API key: ' AUTODL_API_KEY
 printf '\n'
 export AUTODL_API_KEY
 bash run.sh prepare "${data_args[@]}" --stage summary
-# 在 OCR 环境执行 PaddleOCR
-bash run.sh prepare "${data_args[@]}" --stage ocr --ocr-device gpu:0
+# 将页面提交给已部署的 OCR 服务器
+bash run.sh prepare "${data_args[@]}" --stage ocr --ocr-url "$PADDLEOCR_URL"
 # 回到编码环境，使用视觉 Qwen 和文本 Jina
 model_args=(--embedding-model-name Qwen3-VL-Embedding-8B --text-embedding-model-name jina-embeddings-v4)
 bash run.sh encode "${data_args[@]}" "${model_args[@]}" --text-mode 'vlm+ocr' --device cuda
@@ -122,21 +102,13 @@ bash run.sh retrieve "${data_args[@]}" "${model_args[@]}" --text-mode 'vlm+ocr'
 bash run.sh retrieve-fusion "${data_args[@]}" "${model_args[@]}" --text-mode 'vlm+ocr'
 ```
 
-每套数据的摘要与 OCR 可供四种编码组合复用。DocScope 默认 `--split test`。ViDoRe 默认运行全部本地子集，可用 `--subset finance_en --language english` 选定子集和查询语言。准备、编码和检索阶段使用相同的数据集选择。快速验证可给每步统一加 `--limit 3 --output output/smoke`，其中 `--limit` 限制查询条数，每条查询覆盖的页面仍会全部处理。需要在同一环境执行两种准备任务时，可用 `--stage both`，运行环境需具备 OCR 依赖和摘要服务访问权限。缓存按每页原图哈希复用。
+每套数据的摘要与 OCR 可供四种编码组合复用。DocScope 默认 `--split test`。ViDoRe 默认运行全部本地子集，可用 `--subset finance_en --language english` 选定子集和查询语言。准备、编码和检索阶段使用相同的数据集选择。快速验证可给每步统一加 `--limit 3 --output output/smoke`，其中 `--limit` 限制查询条数，每条查询覆盖的页面仍会全部处理。需要在同一环境执行两种准备任务时，可用 `--stage both`，运行环境需能访问 OCR 服务器和 AutoDL。缓存按每页原图哈希复用，同一输出目录通过进程锁保持单写入。未完成的末行会在续跑时修复。
 
-DocScope 使用 `--split all` 且没有查询条数限制时，摘要、OCR 和编码会覆盖 dev、test 标注中的全部 PDF，包括没有可回答问题的文档。这些文档的页面排在有可回答问题的文档之后，页 ID 与只按问题选页时保持一致。起始预算默认 2048 token，由 `--summary-max-tokens` 设置。API 输出截断时会逐步提高单页 token 预算。缓存只写入正常结束且正文非空的摘要，生成摘要的 API 和起始预算不影响已有缓存的复用。某个 API 连续失败时会停止向它分配页面，其余 API 继续处理。多次重试后仍缺摘要的页会记录在日志中，重跑时会继续补齐这些页。
+DocScope 使用 `--split all` 且没有查询条数限制时，摘要、OCR 和编码会覆盖 dev、test 标注中的全部 PDF，包括没有可回答问题的文档。这些文档的页面排在有可回答问题的文档之后，页 ID 与只按问题选页时保持一致。起始预算默认 2048 token，由 `--summary-max-tokens` 设置。API 输出截断时会逐步提高单页 token 预算。缓存只写入正常结束且正文非空的摘要，起始预算不影响已有缓存的复用。单个页面生成失败时会跳过并在日志中记录，连续 5 次请求失败时任务停止。重跑时会继续补齐这些页。
 
 摘要为页面检索提取可见证据，重点补充 OCR 容易遗漏的图表、地图、界面和产品信息。表格数字须对应行、完整列标题和单位，图上估读值须标为近似。正文以章节为单位提炼，完整转录由 OCR 提供。
 
-提示词变更会改变摘要缓存的 `prompt_sha256`。已有旧摘要时，用新的 `--output` 生成摘要和向量，编码阶段用 `--ocr-dir` 直接读取同一数据选择已有的 OCR 目录。两份输入仍须逐页匹配原图哈希。以下以 DocScope `all` 为例，检索时沿用编码的 `--output` 和模型选择。
-
-```bash
-bash run.sh prepare --dataset-name docscope --split all --stage summary --output output/summary-v2
-bash run.sh encode --dataset-name docscope --split all --text-mode 'vlm+ocr' --device cuda \
-  --output output/summary-v2 --ocr-dir output/prepared/docscope/all/ocr
-```
-
-`output/prepared/<数据集>/` 保存逐页摘要和 OCR。编码器核对文本产物与原始图像对应，并在 `output/retriever/<数据集>/<编码器组合>/encode/embeddings.npz` 写入视觉查询 `queries`、文本查询 `text_queries`、页面文本 `texts`、页面图像 `images`，以及查询和页面 ID、模型与文本来源。检索读取同一个 `.npz`，只要求每路的查询和页面向量维度一致。可用 `--embeddings` 指定文件。旧三文件归档可用 `encode` 重建，已有摘要与 OCR 缓存可以复用。跨主机使用同一份归档时可加 `--allow-moved-archive`。[Qwen 图像编码](https://huggingface.co/Qwen/Qwen3-VL-Embedding-8B/blob/main/scripts/qwen3_vl_embedding.py) · [Jina 编码](https://huggingface.co/jinaai/jina-embeddings-v4)
+`output/prepared/<数据集>/` 沿用数据选择层级，例如 `docscope/all/` 与 `vidore_v3/all/all/`。每个数据集包含 `summary/records.jsonl` 和 `ocr/records.jsonl`，每行固定为 `{"page_uid": 0, "image_sha256": "<64位SHA-256>", "text": "..."}`。两个阶段的 `settings.json` 都记录数据选择和模型。编码器按页读取两份文本，核对来源图像哈希，并默认组合摘要与 OCR。它在 `output/retriever/<数据集>/<编码器组合>/encode/embeddings.npz` 写入视觉查询 `queries`、文本查询 `text_queries`、页面文本 `texts`、页面图像 `images`，以及查询和页面 ID、模型与文本来源。检索读取同一个 `.npz`，只要求每路的查询和页面向量维度一致。可用 `--embeddings` 指定文件。旧三文件归档可用 `encode` 重建，已有摘要与 OCR 缓存可以复用。跨主机使用同一份归档时可加 `--allow-moved-archive`。[Qwen 图像编码](https://huggingface.co/Qwen/Qwen3-VL-Embedding-8B/blob/main/scripts/qwen3_vl_embedding.py) · [Jina 编码](https://huggingface.co/jinaai/jina-embeddings-v4)
 
 ### 文本嵌入对照
 

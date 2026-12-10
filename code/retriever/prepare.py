@@ -1,38 +1,27 @@
-"""Prepare a resumable cache of page summaries and OCR text."""
+"""Prepare page JSONL through AutoDL and a deployed PaddleOCR service."""
 
+import base64
 import os
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import ExitStack, closing
+from contextlib import closing
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import sleep
+from urllib.parse import urlsplit
 
-from common.files import exclusive_output, read_record, write_json
-from common.pages import (
-    OCR_MODEL, SUMMARY_MODEL, cached_text, corpus_pages, jpeg_data_url, open_rgb,
-    ordered_page_images, same_settings,
-)
+import httpx
+
+from common.files import append_jsonl, exclusive_output, read_page_records, read_record, write_json
+from common.pages import STAGE_MODELS, SUMMARY_MODEL, corpus_pages, jpeg_data_url, ordered_page_images
 from common.paths import ROOT, dataset_folder, prepared_dir
-from common.runtime import loopback_endpoint, load_env_file, positive_int, report_progress
+from common.runtime import load_env_file, positive_int, report_progress
 from dataset import dataset_from_args, parser
 
-from .ocr_api import API_MODEL, JOBS_URL, OPTIONS, remote_markdown
-
 AUTODL_SUMMARY_URL = "https://www.autodl.art/api/v1"
-SILICONFLOW_SUMMARY_URL = "https://api.siliconflow.cn/v1"
-SUMMARY_FAILURE_LIMIT = 5
-SUMMARY_BACKENDS = {
-    "autodl": {
-        "model": SUMMARY_MODEL, "endpoint": AUTODL_SUMMARY_URL, "key": "AUTODL_API_KEY",
-        "thinking": {"type": "disabled"},
-    },
-    "siliconflow": {
-        "model": "deepseek-ai/DeepSeek-V4.1-Flash", "endpoint": SILICONFLOW_SUMMARY_URL,
-        "key": "SILICONFLOW_DEEPSEEK_API_KEY", "enable_thinking": False,
-    },
-}
-RETRYABLE_SUMMARY_STATUS = {408, 429, 500, 502, 503, 504}
-SUMMARY_RETRY_DELAYS = (5, 15, 45, 120)
+REQUEST_FAILURE_LIMIT = 5
+RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+RETRY_DELAYS = (5, 15, 45, 120)
 SUMMARY_BUDGET_MULTIPLIERS = (1, 2, 4, 8, 16)
 
 SUMMARY_PROMPT = """Write a concise, evidence-focused description of this single page for page retrieval.
@@ -66,28 +55,21 @@ class IncompleteSummaryError(ValueError):
     """The service returned no complete summary after the available attempts."""
 
 
-def summary_endpoint(backend):
-    if backend != "siliconflow":
-        return AUTODL_SUMMARY_URL
-    return os.environ.get("SILICONFLOW_BASE_URL", SILICONFLOW_SUMMARY_URL).rstrip("/")
-
-
-def summarize(client, binary, *, max_tokens, backend="autodl"):
-    service = SUMMARY_BACKENDS[backend]
+def summarize(client, binary, *, max_tokens):
     image_url = jpeg_data_url(binary, quality=95)
     payload = {
-        "model": service["model"],
+        "model": SUMMARY_MODEL,
         "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": image_url}},
             {"type": "text", "text": SUMMARY_PROMPT},
         ]}],
         "temperature": 0,
-        **{key: service[key] for key in ("thinking", "enable_thinking") if key in service},
+        "thinking": {"type": "disabled"},
     }
     for multiplier in SUMMARY_BUDGET_MULTIPLIERS:
         budget = max_tokens * multiplier
         payload["max_tokens"] = budget
-        choice = request_summary(client, payload)
+        choice = post_json(client, "chat/completions", payload)["choices"][0]
         finish_reason = choice.get("finish_reason")
         content = choice["message"].get("content")
         if finish_reason == "stop" and isinstance(content, str) and content.strip():
@@ -97,356 +79,155 @@ def summarize(client, binary, *, max_tokens, backend="autodl"):
         if multiplier != SUMMARY_BUDGET_MULTIPLIERS[-1]:
             print(f"Incomplete summary at {budget} tokens ({finish_reason}). Increasing the budget.", flush=True)
     raise IncompleteSummaryError(
-        f"{service['model']} returned no complete summary (finish reason: {finish_reason}, token budget: {budget})"
+        f"{SUMMARY_MODEL} returned no complete summary (finish reason: {finish_reason}, token budget: {budget})"
     )
 
 
-def request_summary(client, payload):
-    import httpx
-
-    for delay in (*SUMMARY_RETRY_DELAYS, None):
+def post_json(client, endpoint, payload):
+    for delay in (*RETRY_DELAYS, None):
         try:
-            response = client.post("chat/completions", json=payload)
+            response = client.post(endpoint, json=payload)
             response.raise_for_status()
-            return response.json()["choices"][0]
+            return response.json()
         except (httpx.TransportError, httpx.HTTPStatusError) as error:
             status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
-            if delay is None or (status is not None and status not in RETRYABLE_SUMMARY_STATUS):
+            if delay is None or (status is not None and status not in RETRYABLE_STATUS):
                 raise
             reason = f"HTTP {status}" if status else type(error).__name__
-            print(f"Summary request failed ({reason}). Retrying in {delay}s.", flush=True)
+            print(f"{endpoint} failed ({reason}). Retrying in {delay}s.", flush=True)
             sleep(delay)
 
 
-def build_ocr(args):
-    # The pipeline uses layout internally to assemble tables and reading order. Only Markdown is stored.
-    if not (args.layout_model_dir / "inference.yml").is_file():
-        raise FileNotFoundError(f"Missing local PaddleOCR layout dependency {args.layout_model_dir}")
-    options = {
-        "pipeline_version": "v1.8",
-        "device": args.ocr_device,
-        "layout_detection_model_dir": str(args.layout_model_dir),
-        "use_layout_detection": True,
-        "use_doc_orientation_classify": False,
-        "use_doc_unwarping": False,
-        "use_chart_recognition": True,
-        "use_layout_deform": args.ocr_layout_deform,
-    }
-    if args.ocr_url:
-        options.update(
-            vl_rec_backend="vllm-server",
-            vl_rec_server_url=ocr_endpoint(args.ocr_url),
-            vl_rec_api_model_name=OCR_MODEL,
-        )
-    else:
-        if not (args.ocr_model_dir / "inference.yml").is_file():
-            raise FileNotFoundError(f"Missing local PaddleOCR checkpoint {args.ocr_model_dir}")
-        options["vl_rec_model_dir"] = str(args.ocr_model_dir)
-    os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
-    from paddleocr import PaddleOCRVL
-
-    return PaddleOCRVL(**options)
-
-
-def recognize(pipeline, binary):
-    import numpy as np
-
-    # PaddleX's ndarray reader uses BGR, while PIL supplies RGB.
-    with open_rgb(binary) as image:
-        bgr = np.asarray(image)[:, :, ::-1].copy()
-    results = pipeline.predict(bgr)
-    if len(results) != 1:
-        raise ValueError(f"Expected one PaddleOCR result for the page, received {len(results)}")
-    text = results[0].markdown.get("markdown_texts")
-    if not isinstance(text, str):
-        raise ValueError("PaddleOCR did not return page Markdown")
-    return text.strip()
+def recognize(client, binary):
+    data = post_json(client, "layout-parsing", {
+        "file": base64.b64encode(binary).decode("ascii"),
+        "fileType": 1,
+        "useDocOrientationClassify": False,
+        "useDocUnwarping": False,
+        "useChartRecognition": True,
+        "returnMarkdownImages": False,
+        "visualize": False,
+    })
+    try:
+        pages = data["result"]["layoutParsingResults"]
+        if len(pages) == 1:
+            text = pages[0]["markdown"]["text"]
+            if isinstance(text, str):
+                return text.strip()
+    except (KeyError, TypeError):
+        pass
+    raise ValueError("PaddleOCR did not return Markdown for exactly one page")
 
 
 def ocr_endpoint(value):
-    return loopback_endpoint(value, allow_localhost=True, require_port=False)
+    if not value:
+        raise ValueError("Set --ocr-url or PADDLEOCR_URL to the PaddleOCR server base URL")
+    url = urlsplit(value)
+    if (
+        url.scheme not in ("http", "https") or not url.hostname or url.username
+        or url.query or url.fragment or url.path.rstrip("/").endswith("/layout-parsing")
+    ):
+        raise ValueError("--ocr-url must be the HTTP(S) base URL of the PaddleOCR page parsing server")
+    return value.rstrip("/") + "/"
 
 
 def stage_settings(args, stage):
-    dataset = dataset_folder(args).as_posix()
+    return {"dataset": dataset_folder(args).as_posix(), "model": STAGE_MODELS[stage]}
+
+
+def make_client(args, stage):
     if stage == "summary":
-        return {
-            "dataset": dataset,
-            "model": SUMMARY_MODEL,
-            "prompt_sha256": sha256(SUMMARY_PROMPT.encode()).hexdigest(),
-            "max_tokens": args.summary_max_tokens,
-            "version": 2,
-        }
-    settings = {
-        "dataset": dataset,
-        "model": OCR_MODEL,
-        "layout_model": str(args.layout_model_dir.resolve()),
-        "recognizer": ocr_endpoint(args.ocr_url) if args.ocr_url else str(args.ocr_model_dir.resolve()),
-        "recognize_charts": True,
-        "orientation_and_unwarping": False,
-        "version": 2,
-    }
-    if args.ocr_layout_deform:
-        settings["layout_deform"] = True
-    if getattr(args, "ocr_backend", "local") == "hybrid":
-        settings["remote"] = {"endpoint": JOBS_URL, "model": API_MODEL, "options": OPTIONS}
-    return settings
-
-
-OCR_REMOTE_ATTEMPTS = 3
-OCR_RETRY_DELAY = 30
-OCR_REMOTE_FAILURE_STREAK = 8
-
-
-def prepare_summaries(args, images, target, settings, total):
-    """Summarize pending pages with every API whose key is set. All results share one cache."""
-    import httpx
-
-    keys = {name: os.environ.get(service["key"], "").strip() for name, service in SUMMARY_BACKENDS.items()}
-    services = [name for name, key in keys.items() if key]
-    if not services:
-        raise ValueError("Set AUTODL_API_KEY or SILICONFLOW_DEEPSEEK_API_KEY before generating summaries")
-    print(f"Summary APIs: {', '.join(services)}", flush=True)
-    reused = generated = 0
-    failed = []
-    failures = dict.fromkeys(services, 0)
-    free = list(services)
-    running = {}
-
-    def collect(done):
-        nonlocal generated
-        for future in done:
-            backend, page = running.pop(future)
-            try:
-                text = future.result()
-            except Exception as error:
-                failed.append(page[0])
-                print(f"Summary failed at page {page[0]}: {error}", flush=True)
-                # An API that keeps failing stops receiving pages so the others can finish the dataset.
-                failures[backend] += 1
-                unusable = (
-                    not isinstance(error, IncompleteSummaryError) and failures[backend] >= SUMMARY_FAILURE_LIMIT
-                )
-                if not unusable:
-                    free.append(backend)
-                elif not free and not {other for other, _ in running.values()}:
-                    raise RuntimeError(f"Every summary API is failing. Last error at page {page[0]}: {error}")
-                continue
-            failures[backend] = 0
-            free.append(backend)
-            write_json(target / f"{page[0]}.json", {
-                "page_uid": page[0], "settings": settings, "image_sha256": page[2],
-                "text": text, "source": backend,
-            })
-            generated += 1
-            report_progress("summary", reused + generated + len(failed), total, every=25)
-
-    with ExitStack() as stack:
-        clients = {
-            name: stack.enter_context(httpx.Client(
-                base_url=summary_endpoint(name) + "/", headers={"Authorization": f"Bearer {keys[name]}"},
-                timeout=args.timeout, trust_env=False,
-            ))
-            for name in services
-        }
-        with ThreadPoolExecutor(max_workers=len(clients)) as pool:
-
-            def drain():
-                wait(running, return_when=FIRST_COMPLETED)
-                done, _ = wait(running, timeout=0, return_when=FIRST_COMPLETED)
-                collect(done)
-
-            for uid, binary in images:
-                digest = sha256(binary).hexdigest()
-                record = read_record(target / f"{uid}.json")
-                if record.get("image_sha256") == digest and cached_text(record, uid, settings) is not None:
-                    reused += 1
-                    report_progress("summary", reused + generated + len(failed), total, every=25)
-                    continue
-                while not free:
-                    drain()
-                backend = free.pop()
-                running[pool.submit(
-                    summarize, clients[backend], binary, max_tokens=settings["max_tokens"], backend=backend,
-                )] = (backend, (uid, binary, digest))
-            while running:
-                drain()
-    return reused, failed
+        key = os.environ.get("AUTODL_API_KEY", "").strip()
+        if not key:
+            raise ValueError("Set AUTODL_API_KEY before generating AutoDL summaries")
+        base_url, headers = AUTODL_SUMMARY_URL + "/", {"Authorization": f"Bearer {key}"}
+        generate = partial(summarize, max_tokens=args.summary_max_tokens)
+    else:
+        base_url, headers = ocr_endpoint(args.ocr_url), {}
+        generate = recognize
+    client = httpx.Client(base_url=base_url, headers=headers, timeout=args.timeout, trust_env=False)
+    return client, partial(generate, client)
 
 
 def prepare_stage(args, dataset, ids, directory, stage):
     settings = stage_settings(args, stage)
     target = directory / stage
+    path = target / "records.jsonl"
     settings_path = target / "settings.json"
-    total = len(ids)
-    reused = 0
+    workers = args.summary_workers if stage == "summary" else args.ocr_workers
+    reused = generated = consecutive_failures = 0
     failed = []
-    with exclusive_output(target / ".prepare.lock"), ExitStack() as stack:
-        saved = read_record(settings_path)
-        if saved and not same_settings(saved, settings):
-            raise ValueError(
-                f"{target} uses different preparation settings. Use a different --prepared directory."
-            )
-        if saved != settings:
-            write_json(settings_path, settings)
-        images = stack.enter_context(closing(ordered_page_images(dataset, ids)))
-        if stage == "summary":
-            reused, failed = prepare_summaries(args, images, target, settings, total)
-        elif "remote" in settings:
-            prepare_hybrid_ocr(args, images, target, settings, total)
-            return
-        else:
-            pipeline = None
-            for done, (uid, binary) in enumerate(images, 1):
-                path = target / f"{uid}.json"
-                digest = sha256(binary).hexdigest()
-                record = read_record(path)
-                if record.get("image_sha256") == digest and cached_text(record, uid, settings) is not None:
-                    reused += 1
-                else:
-                    if pipeline is None:
-                        pipeline = build_ocr(args)
-                    try:
-                        text = recognize(pipeline, binary)
-                    except Exception as error:
-                        raise RuntimeError(f"{stage} failed at page {uid}: {error}") from error
-                    write_json(path, {
-                        "page_uid": uid,
-                        "settings": settings,
-                        "image_sha256": digest,
-                        "text": text,
-                    })
-                report_progress(stage, done, total, every=25)
-    generated = total - reused - len(failed)
-    print(f"{stage}: {reused} cached, {generated} generated", flush=True)
-    if failed:
-        raise RuntimeError(
-            f"{len(failed)} pages still need a complete summary. Re-run to retry: {failed}"
-        )
-
-
-def write_ocr_page(target, settings, page, text, source):
-    uid, _, digest = page
-    write_json(target / f"{uid}.json", {
-        "page_uid": uid, "settings": settings, "image_sha256": digest,
-        "text": text, "source": source,
-    })
-
-
-def prepare_hybrid_ocr(args, images, target, settings, total):
-    import httpx
-
-    token = os.environ.get("PADDLE_OCR_TOKEN", "").strip()
-    if not token:
-        raise ValueError("Set PADDLE_OCR_TOKEN for hybrid OCR")
-    completed = {"cached": 0, "local": 0, "aistudio": 0}
     pending = {}
-    local_pipeline = None
-    remote_failure = False
-    remote_failures = 0
+    write_failed = False
 
-    def local_markdown(binary):
-        nonlocal local_pipeline
-        if local_pipeline is None:
-            local_pipeline = build_ocr(args)
-        return recognize(local_pipeline, binary)
-
-    def retried_remote(client, page, job_path):
-        # A slow or failed job is tried again before its page moves to local OCR.
-        for attempt in range(1, args.ocr_remote_attempts):
-            try:
-                return remote_markdown(client, page, job_path, timeout=args.ocr_poll_timeout)
-            except Exception as error:
-                print(
-                    f"AI Studio OCR attempt {attempt} of {args.ocr_remote_attempts} failed at page "
-                    f"{page[0]} ({type(error).__name__}). Retrying in {OCR_RETRY_DELAY}s.", flush=True,
-                )
-                sleep(OCR_RETRY_DELAY)
-        return remote_markdown(client, page, job_path, timeout=args.ocr_poll_timeout)
-
-    def collect(*, block=False):
-        nonlocal remote_failure, remote_failures
-        futures, _ = wait(pending, timeout=None if block else 0, return_when=FIRST_COMPLETED)
-        failure = None
+    def collect(futures):
+        nonlocal generated, consecutive_failures, write_failed
         for future in futures:
-            source, page = pending.pop(future)
+            uid, digest = pending.pop(future)
             try:
                 text = future.result()
             except Exception as error:
-                if source == "aistudio":
-                    remote_failures += 1
-                    if remote_failures >= OCR_REMOTE_FAILURE_STREAK:
-                        # The service keeps failing, so the rest of this dataset is recognized locally.
-                        remote_failure = True
-                        print(
-                            f"AI Studio OCR failed {remote_failures} pages in a row, last at page {page[0]} "
-                            f"({type(error).__name__}). Falling back to local OCR for this dataset.", flush=True,
-                        )
-                    else:
-                        print(
-                            f"AI Studio OCR failed at page {page[0]} ({type(error).__name__}). "
-                            "Processing this page locally.", flush=True,
-                        )
-                    pending[local.submit(local_markdown, page[1])] = ("local", page)
-                    continue
-                if failure is None:
-                    failure = RuntimeError(f"Local OCR failed at page {page[0]}: {error}")
-                continue
-            if source == "aistudio":
-                remote_failures = 0
-            write_ocr_page(target, settings, page, text, source)
-            completed[source] += 1
-            report_progress("OCR", sum(completed.values()), total, every=25)
-        return failure
+                failed.append(uid)
+                if not isinstance(error, IncompleteSummaryError):
+                    consecutive_failures += 1
+                print(f"{stage} failed at page {uid}: {error}", flush=True)
+            else:
+                try:
+                    append_jsonl(path, {"page_uid": uid, "image_sha256": digest, "text": text})
+                except BaseException:
+                    write_failed = True
+                    raise
+                generated += 1
+                consecutive_failures = 0
+            report_progress(stage, reused + generated + len(failed), len(ids), every=25)
 
-    with (
-        httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45, trust_env=False) as client,
-        ThreadPoolExecutor(max_workers=1) as local,
-        ThreadPoolExecutor(max_workers=args.ocr_remote_workers) as remote,
-    ):
-        try:
-            for uid, binary in images:
-                digest = sha256(binary).hexdigest()
-                path = target / f"{uid}.json"
-                record = read_record(path)
-                if record.get("image_sha256") == digest and cached_text(record, uid, settings) is not None:
-                    completed["cached"] += 1
-                    report_progress("OCR", sum(completed.values()), total, every=25)
-                    continue
-
-                if failure := collect():
-                    raise failure
-                page = (uid, binary, digest)
-                job_path = target / ".aistudio-jobs" / path.name
-                resume_remote = job_path.is_file()
-                while True:
-                    sources = [source for source, _ in pending.values()]
-                    if "local" not in sources and (remote_failure or not resume_remote):
-                        pending[local.submit(local_markdown, binary)] = ("local", page)
+    with exclusive_output(target / ".prepare.lock"), closing(ordered_page_images(dataset, ids)) as images:
+        saved = read_record(settings_path)
+        if saved and any(saved.get(key) != value for key, value in settings.items()):
+            raise ValueError(f"{target} uses different preparation settings. Use a different --prepared directory.")
+        if not path.exists() and any(p.stem.isdigit() for p in target.glob("*.json")):
+            raise ValueError(f"Convert the per-page JSON cache in {target} to records.jsonl before preparing pages.")
+        records = read_page_records(target, recover=True)
+        if records and not saved:
+            raise ValueError(f"Missing preparation settings in {target}")
+        if saved != settings:
+            write_json(settings_path, settings)
+        client = None
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            try:
+                for uid, binary in images:
+                    collect([future for future in pending if future.done()])
+                    if consecutive_failures >= REQUEST_FAILURE_LIMIT:
                         break
-                    if not remote_failure and sources.count("aistudio") < args.ocr_remote_workers:
-                        future = remote.submit(retried_remote, client, page, job_path)
-                        pending[future] = ("aistudio", page)
-                        break
-                    if failure := collect(block=True):
-                        raise failure
-        except BaseException:
-            # Keep completed results from other workers even if one page fails.
-            for future in pending:
-                future.cancel()
-            for future, (source, page) in pending.items():
-                if not future.cancelled() and future.exception() is None:
-                    write_ocr_page(target, settings, page, future.result(), source)
-            raise
-        failure = None
-        while pending:
-            failure = collect(block=True) or failure
-        if failure:
-            raise failure
-    print(
-        f"ocr: {completed['cached']} cached, {completed['local']} local, {completed['aistudio']} AI Studio",
-        flush=True,
-    )
+                    digest = sha256(binary).hexdigest()
+                    existing = records.get(uid)
+                    if existing is not None:
+                        if existing["image_sha256"] != digest or (stage == "summary" and not existing["text"].strip()):
+                            raise ValueError(f"Invalid cached {stage} for page {uid} in {target}. Use a new --prepared directory.")
+                        reused += 1
+                        report_progress(stage, reused + generated + len(failed), len(ids), every=25)
+                        continue
+                    if client is None:
+                        client, generate = make_client(args, stage)
+                    if len(pending) == workers:
+                        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                        collect(done)
+                        if consecutive_failures >= REQUEST_FAILURE_LIMIT:
+                            break
+                    pending[pool.submit(generate, binary)] = uid, digest
+            finally:
+                try:
+                    while pending and not write_failed:
+                        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                        collect(done)
+                finally:
+                    if write_failed:
+                        pool.shutdown(wait=True, cancel_futures=True)
+                    if client is not None:
+                        client.close()
+    print(f"{stage}: {reused} cached, {generated} generated", flush=True)
+    if failed:
+        raise RuntimeError(f"{stage}: {len(failed)} failed pages. Re-run to continue: {failed}")
 
 
 def prepare(args):
@@ -464,33 +245,19 @@ def prepare(args):
 
 
 def main(argv=None):
-    cli = parser("Prepare page summaries with a remote DeepSeek API and page text with PaddleOCR-VL-1.8")
+    cli = parser("Prepare page summaries through AutoDL and OCR through a deployed PaddleOCR server")
     cli.add_argument("--prepared", type=Path, help="Override the prepared page cache")
     cli.add_argument("--stage", choices=("summary", "ocr", "both"), default="both")
     cli.add_argument("--summary-max-tokens", type=positive_int, default=2048)
+    cli.add_argument("--summary-workers", type=positive_int, default=1)
+    cli.add_argument("--ocr-workers", type=positive_int, default=4)
     cli.add_argument("--timeout", type=positive_int, default=300)
-    cli.add_argument("--ocr-url", help="Use a local PaddleOCR recognition server instead of in-process recognition")
-    cli.add_argument("--ocr-model-dir", type=Path, default=ROOT / "model" / "PaddleOCR-VL-1.8")
-    cli.add_argument("--layout-model-dir", type=Path, default=ROOT / "model" / "PP-DocLayoutV4")
-    cli.add_argument("--ocr-device", default="gpu:0")
-    cli.add_argument("--ocr-backend", choices=("local", "hybrid"), default="local")
-    cli.add_argument("--ocr-remote-workers", type=positive_int, default=4)
-    cli.add_argument("--ocr-poll-timeout", type=positive_int, default=300)
-    cli.add_argument(
-        "--ocr-remote-attempts", type=positive_int, default=OCR_REMOTE_ATTEMPTS,
-        help=f"Attempts per page on AI Studio before it is recognized locally (default: {OCR_REMOTE_ATTEMPTS})",
-    )
-    cli.add_argument(
-        "--ocr-layout-deform", action="store_true",
-        help="Use PP-DocLayoutV4 to correct skew and perspective in photographed pages",
-    )
     load_env_file(ROOT / ".env")
+    cli.add_argument("--ocr-url", default=os.environ.get("PADDLEOCR_URL"),
+                     help="PaddleOCR server base URL (default: PADDLEOCR_URL)")
     try:
-        args = cli.parse_args(argv)
-        if args.stage != "summary" and args.ocr_backend == "hybrid" and args.ocr_layout_deform:
-            cli.error("Hybrid OCR uses the shared settings supported by both backends. Remove --ocr-layout-deform.")
-        prepare(args)
-    except (OSError, ValueError, RuntimeError, ImportError) as error:
+        prepare(cli.parse_args(argv))
+    except (OSError, ValueError, RuntimeError, httpx.HTTPError) as error:
         cli.error(str(error))
 
 
