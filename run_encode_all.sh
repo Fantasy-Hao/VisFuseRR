@@ -32,18 +32,14 @@ if ! "$dry_run"; then
   fi
 fi
 
-# Dataset, encoder, initial text batch, initial image batch.
-# MMDocIR Qwen vision batch 100 measured 8.17 pages/s at 71.14 GiB reserved.
-# LongDocURL text uses its measured fastest sizes. Its vision sizes follow DocScope.
-# ViDoRe V3 starts with the DocScope sizes while its own measurements are pending.
 jobs=(
-  'mmdocir Qwen3-VL-Embedding-8B 64 128'
+  'mmdocir Qwen3-VL-Embedding-8B 32 64'
   'mmdocir jina-embeddings-v4 16 32'
-  'docscope Qwen3-VL-Embedding-8B 64 128'
+  'docscope Qwen3-VL-Embedding-8B 32 64'
   'docscope jina-embeddings-v4 16 32'
-  'longdocurl Qwen3-VL-Embedding-8B 64 128'
+  'longdocurl Qwen3-VL-Embedding-8B 32 64'
   'longdocurl jina-embeddings-v4 16 32'
-  'vidore_v3 Qwen3-VL-Embedding-8B 64 128'
+  'vidore_v3 Qwen3-VL-Embedding-8B 32 64'
   'vidore_v3 jina-embeddings-v4 16 32'
 )
 
