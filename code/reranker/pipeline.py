@@ -14,14 +14,14 @@ from dataset import dataset_from_args, parser
 from retriever import CANDIDATES_FILENAME, DENSE_GQR_DIR
 from retriever.encode import encoder_options
 
-from .page_text import prepared_text, with_image_text
+from .page_text import combined_text, prepared_text
 
 
-def rerank_parser(description, *, topk=10):
-    cli = parser(description)
+def rerank_parser(*, topk=10):
+    cli = parser()
     encoder_options(cli)
-    cli.add_argument("--topk", type=positive_int, default=topk, help="Maximum number of candidates per query")
-    cli.add_argument("--candidates", type=Path, help="Override the retrieval candidate JSONL file")
+    cli.add_values(positive_int, "--topk", default=topk)
+    cli.add_values(Path, "--candidates")
     return cli
 
 
@@ -110,7 +110,7 @@ def parallel_map(executor, function, items, buffer_size):
         pending.extend(executor.submit(function, item) for item in islice(items, 1))
 
 
-def collect_results(rows, checkpoint, label, count):
+def collect_results(rows, checkpoint, label, count, rankings):
     results = []
     fallbacks = reused = 0
     try:
@@ -118,10 +118,9 @@ def collect_results(rows, checkpoint, label, count):
             if checkpoint is None:
                 report_progress(label, completed, count, every=10)
             else:
-                key = result.pop("request_key")
                 reused += result.pop("checkpoint_reused")
                 fallbacks += "api_error" in result
-                checkpoint.save(key, result)
+                checkpoint.save(rankings[result["qid"]], result)
                 if completed == count:
                     checkpoint.flush()
                 if completed in (1, count) or completed % 10 == 0:
@@ -148,7 +147,7 @@ def infer(args, open_ranker, *, method, model_name, workers=1):
         raise ValueError("No queries selected for reranking")
     print(f"Loading retrieval candidates from {path}", flush=True)
     before = candidate_rankings(dataset, queries, path, args.topk)
-    text_tables = prepared_text(args) if is_listwise else None
+    text_tables = prepared_text(args, dataset, {uid for ids in before.values() for uid in ids}) if is_listwise else None
 
     label = f"{method.capitalize()} reranking queries"
     count = len(queries)
@@ -160,16 +159,21 @@ def infer(args, open_ranker, *, method, model_name, workers=1):
             query, images = item
             qid = query["qid"]
             ids = before[qid]
-            page_texts = ([with_image_text(text_tables, binary, texts[uid])
-                           for uid, binary in zip(ids, images, strict=True)] if is_listwise else None)
-            return {"qid": qid, **rank_pages(query["query"], ids, images, page_texts)}
+            cached = checkpoint.get(qid, ids) if checkpoint is not None else None
+            if cached is not None:
+                return {"qid": qid, **cached, "checkpoint_reused": True}
+            page_texts = [combined_text(text_tables, uid, texts[uid]) for uid in ids] if is_listwise else None
+            result = {"qid": qid, **rank_pages(query["query"], ids, images, page_texts)}
+            if checkpoint is not None:
+                result["checkpoint_reused"] = False
+            return result
 
         if workers == 1:
-            results = collect_results(map(rank_query, inputs), checkpoint, label, count)
+            results = collect_results(map(rank_query, inputs), checkpoint, label, count, before)
         else:
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 rows = parallel_map(executor, rank_query, inputs, workers)
-                results = collect_results(rows, checkpoint, label, count)
+                results = collect_results(rows, checkpoint, label, count, before)
 
         results.sort(key=lambda row: row["qid"])
         query_keys = {query["qid"]: query_key(query) for query in queries}

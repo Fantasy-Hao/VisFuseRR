@@ -7,7 +7,7 @@ from pathlib import Path
 
 from common.pages import open_rgb
 from common.paths import ROOT
-from common.runtime import IMAGE_SIZE, local_device, local_options
+from common.runtime import IMAGE_SIZE, local_device, local_options, run_cli
 
 from .pipeline import infer, rerank_parser, validate_evaluation_dataset
 
@@ -124,18 +124,21 @@ def open_ranker(args, output_dir):
     yield partial(score_pages, model, args.batch_size), None
 
 
-def main(argv=None):
-    cli = rerank_parser("Save candidate scores from a local pointwise model")
-    cli.add_argument("--reranker-model-name", choices=RERANKERS, default=DEFAULT_RERANKER)
-    cli.add_argument("--reranker-model", type=Path, help="Override the local reranker directory")
-    local_options(cli)
-    args = cli.parse_args(argv)
+def run_pointwise(args):
+    validate_evaluation_dataset(args)
+    infer(args, partial(open_ranker, args), method="pointwise", model_name=args.reranker_model_name)
 
-    try:
-        validate_evaluation_dataset(args)
-        infer(args, partial(open_ranker, args), method="pointwise", model_name=args.reranker_model_name)
-    except (OSError, ValueError, RuntimeError, ImportError) as error:
-        cli.error(str(error))
+
+def build_parser():
+    cli = rerank_parser()
+    cli.add_argument("--reranker-model-name", choices=RERANKERS, default=DEFAULT_RERANKER)
+    cli.add_values(Path, "--reranker-model")
+    local_options(cli)
+    return cli
+
+
+def main():
+    run_cli(build_parser(), run_pointwise)
 
 
 if __name__ == "__main__":

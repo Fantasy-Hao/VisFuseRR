@@ -6,9 +6,7 @@ from statistics import mean
 
 from common.pages import is_normalized_box
 from reranker.metrics import best_overlap
-from reranker.prompts import (
-    FORMAT_VERSION, complete_message, parse_sections, parse_think_answer, validate_student_output,
-)
+from reranker.prompts import complete_message, parse_think_answer, validate_student_output
 
 
 def listwise_reward(completion, solution):
@@ -21,16 +19,8 @@ def listwise_reward(completion, solution):
                                                                for grade in grades)
                 or not isinstance(gold_boxes, dict)):
             return 0.0
-        version = truth.get("format_version")
-        legacy = version != FORMAT_VERSION
-        sections = (
-            parse_think_answer(complete_message(completion), allow_legacy=legacy)
-            if version in (4, FORMAT_VERSION) else parse_sections(completion, allow_legacy=True)
-        )
-        boxes_by_id = validate_student_output(
-            sections, len(grades), legacy=legacy,
-            require_analysis=("analysis" in sections or version in (2, 3, FORMAT_VERSION)),
-        )
+        sections = parse_think_answer(complete_message(completion))
+        boxes_by_id = validate_student_output(sections, len(grades))
         annotated = {}
         for candidate, boxes in gold_boxes.items():
             candidate = int(candidate)

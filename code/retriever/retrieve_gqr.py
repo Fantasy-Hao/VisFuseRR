@@ -83,11 +83,15 @@ def search(args):
     run_retrieval(args, partial(score_pools, settings=settings), outputs, "metrics_dense_gqr.json")
 
 
-def main(argv=None):
-    cli = retrieval_parser("Evaluate Dense GQR for page retrieval")
-    cli.add_argument("--threads", type=positive_int, default=1)
-    cli.add_argument("--protocol", choices=("fixed",), help="Compatibility option. GQR always uses fixed settings.")
-    run_cli(cli, search, argv)
+def build_parser():
+    cli = retrieval_parser()
+    cli.add_values(positive_int, "--threads", default=1)
+    cli.add_argument("--protocol", choices=("fixed",))
+    return cli
+
+
+def main():
+    run_cli(build_parser(), search)
 
 
 if __name__ == "__main__":

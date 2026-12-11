@@ -83,11 +83,14 @@ def search(args):
     run_retrieval(args, partial(score_pools, methods=methods), outputs, "metrics_fusion.json")
 
 
-def main(argv=None):
-    cli = retrieval_parser("Evaluate fusion baselines on the Dense GQR candidate union")
-    cli.add_argument("--methods", "--method", choices=METHODS, nargs="+", default=METHODS,
-                     help="Fusion baselines to run (default: all five)")
-    run_cli(cli, search, argv)
+def build_parser():
+    cli = retrieval_parser()
+    cli.add_argument("--methods", "--method", choices=METHODS, nargs="+", default=METHODS)
+    return cli
+
+
+def main():
+    run_cli(build_parser(), search)
 
 
 if __name__ == "__main__":

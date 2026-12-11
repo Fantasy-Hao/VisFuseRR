@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+
 IMAGE_SIZE = {"shortest_edge": 4 * 32 * 32, "longest_edge": 1800 * 32 * 32}
 
 
@@ -17,6 +19,36 @@ def load_env_file(path):
             os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
 
 
+class ConvertedValue(argparse.Action):
+    def __init__(self, option_strings, dest, convert, default=None):
+        super().__init__(option_strings, dest, default=default)
+        self.convert = convert
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        try:
+            value = self.convert(value)
+        except argparse.ArgumentTypeError as error:
+            raise argparse.ArgumentError(self, str(error)) from error
+        except ValueError as error:
+            message = f"invalid {self.convert.__name__} value: {value!r}"
+            raise argparse.ArgumentError(self, message) from error
+        setattr(namespace, self.dest, value)
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def add_values(self, convert, *options, default=None):
+        for option in options:
+            self.add_argument(option, action=ConvertedValue, convert=convert, default=default)
+
+
+def run_cli(cli, run):
+    args = cli.parse_args()
+    try:
+        run(args)
+    except (OSError, ValueError, RuntimeError, ImportError, httpx.HTTPError) as error:
+        cli.error(str(error))
+
+
 def positive_int(value):
     value = int(value)
     if value < 1:
@@ -26,7 +58,7 @@ def positive_int(value):
 
 def local_options(cli):
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
-    cli.add_argument("--batch-size", type=positive_int, default=2)
+    cli.add_values(positive_int, "--batch-size", default=2)
 
 
 def local_device(device):

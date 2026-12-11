@@ -1,10 +1,9 @@
 """Dataset adapters."""
 
-import argparse
 from pathlib import Path
 
-from common.paths import DEFAULT_DOCSCOPE_SPLIT, ROOT, dataset_root, docscope_split
-from common.runtime import positive_int
+from common.paths import ROOT, dataset_root, docscope_split
+from common.runtime import ArgumentParser, positive_int
 
 from .docscope import DocScope, SPLITS
 from .longdocurl import LongDocURL
@@ -21,14 +20,14 @@ DATASETS = {
 }
 
 
-def parser(description):
-    cli = argparse.ArgumentParser(description=description)
+def parser():
+    cli = ArgumentParser()
     cli.add_argument("--dataset-name", choices=DATASETS, default="mmdocir")
-    cli.add_argument("--dataset", type=Path, help="Override the local dataset directory")
-    cli.add_argument("--split", choices=SPLITS, help=f"DocScope split (default: {DEFAULT_DOCSCOPE_SPLIT})")
-    cli.add_argument("--subset", help="ViDoRe V3 corpus suffix, e.g. finance_en (default: all local corpora, original-language queries)")
-    cli.add_argument("--limit", type=positive_int, help="Use the first N queries")
-    cli.add_argument("--output", type=Path, default=ROOT / "output", help="Root for pipeline artifacts (default: output)")
+    cli.add_values(Path, "--dataset")
+    cli.add_argument("--split", choices=SPLITS)
+    cli.add_argument("--subset")
+    cli.add_values(positive_int, "--limit")
+    cli.add_values(Path, "--output", default=ROOT / "output")
     return cli
 
 

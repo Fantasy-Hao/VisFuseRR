@@ -5,13 +5,13 @@ import os
 
 
 class Checkpoint:
-    def __init__(self, stream, batch_size):
+    def __init__(self, stream, batch_size, settings):
         self.stream = stream
         self.batch_size = batch_size
         self.pending = []
         self.needs_sync = False
         self.results = {}
-        self.saved = set()
+        self.settings = settings
 
         self.load()
 
@@ -27,30 +27,38 @@ class Checkpoint:
                 break
             try:
                 row = json.loads(line)
-                key, qid = row["request_key"], row["qid"]
-                if not isinstance(key, str) or type(qid) is not int or not isinstance(row.get("ranking"), list):
-                    raise ValueError("Expected a request key, query ID and ranking")
+                if not isinstance(row, dict):
+                    raise ValueError("Expected a JSON object")
+                if row.get("settings") != self.settings:
+                    continue
+                qid = row["qid"]
+                pages = row["candidate_page_uids"]
+                if (
+                    type(qid) is not int or qid < 0
+                    or not isinstance(pages, list) or not pages
+                    or any(type(uid) is not int or uid < 0 for uid in pages)
+                    or not isinstance(row.get("ranking"), list)
+                ):
+                    raise ValueError("Expected a query ID, candidate page IDs and ranking")
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"Invalid checkpoint record {number} in {stream.name}") from error
             if "api_error" not in row:
-                del row["request_key"], row["qid"]
-                self.results[key] = row
-                self.saved.add((key, qid))
+                del row["qid"], row["candidate_page_uids"], row["settings"]
+                self.results[qid, tuple(pages)] = row
         stream.seek(0, os.SEEK_END)
 
-    def get(self, key):
-        return self.results.get(key)
+    def get(self, qid, pages):
+        return self.results.get((qid, tuple(pages)))
 
-    def save(self, key, result):
-        qid = result["qid"]
+    def save(self, pages, result):
+        key = result["qid"], tuple(pages)
         success = "api_error" not in result
-        if success and (key, qid) in self.saved:
+        if success and key in self.results:
             return
-        row = {**result, "request_key": key}
+        row = {**result, "candidate_page_uids": pages, "settings": self.settings}
         self.pending.append((json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
         if success:
             self.results[key] = {field: value for field, value in result.items() if field != "qid"}
-            self.saved.add((key, qid))
         if len(self.pending) == self.batch_size:
             self.flush()
 

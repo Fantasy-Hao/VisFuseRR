@@ -4,7 +4,6 @@ import base64
 import json
 from contextlib import closing
 from dataclasses import dataclass
-from hashlib import sha256
 from io import BytesIO
 from itertools import groupby
 from math import isfinite
@@ -127,11 +126,6 @@ def query_key(query):
 class PageText:
     summary: str | None
     ocr: str | None
-    image_sha256: str
-
-    def verify_image(self, uid, binary):
-        if sha256(binary).hexdigest() != self.image_sha256:
-            raise ValueError(f"Prepared text for page {uid} belongs to a different image. Rebuild the page cache.")
 
 
 def text_sources(mode):
@@ -141,6 +135,8 @@ def text_sources(mode):
 def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE):
     """Load the requested text sources by page ID. Unselected sources are None."""
     selection = dataset_folder(args)
+    page_ids = tuple(page_ids)
+    wanted = set(page_ids)
     stages = {}
     for stage in TEXT_STAGES[mode]:
         target = getattr(args, "ocr_dir", None) if stage == "ocr" else None
@@ -150,18 +146,14 @@ def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE):
             raise ValueError(f"Missing {stage} preparation in {target}. Run bash run.sh prepare --stage {stage}.")
         if not matches_prepared_selection(settings.get("dataset"), selection):
             raise ValueError(f"Prepared text in {target} belongs to a different dataset selection")
-        stages[stage] = target, read_page_records(target)
+        stages[stage] = target, read_page_records(target, wanted=wanted)
     pages = {}
     for uid in page_ids:
         texts = {}
-        digest = None
         for stage, (target, records) in stages.items():
             record = records.get(uid)
             if record is None or (stage == "summary" and not record["text"].strip()):
                 raise ValueError(f"Page {uid} has incomplete preparation in {target}")
-            if digest is not None and digest != record["image_sha256"]:
-                raise ValueError(f"Page {uid} has mismatched source images in {stages['summary'][0]} and {target}")
             texts[stage] = record["text"]
-            digest = record["image_sha256"]
-        pages[uid] = PageText(texts.get("summary"), texts.get("ocr"), digest)
+        pages[uid] = PageText(texts.get("summary"), texts.get("ocr"))
     return pages

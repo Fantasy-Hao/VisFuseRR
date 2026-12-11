@@ -6,7 +6,6 @@ import re
 from common.pages import is_normalized_box
 
 MAX_CANDIDATES = 10
-FORMAT_VERSION = 6
 STUDENT_FIELDS = ("analysis", "evidence", "reasoning", "answer", "ranking")
 THINK_HEADINGS = {
     "analysis": "Question Analysis",

@@ -5,7 +5,6 @@ import os
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
 from functools import partial
-from hashlib import sha256
 from pathlib import Path
 from time import sleep
 from urllib.parse import urlsplit
@@ -15,7 +14,7 @@ import httpx
 from common.files import append_jsonl, exclusive_output, read_page_records, read_record, write_json
 from common.pages import STAGE_MODELS, SUMMARY_MODEL, corpus_pages, jpeg_data_url, ordered_page_images
 from common.paths import ROOT, dataset_folder, matches_prepared_selection, prepared_dir
-from common.runtime import load_env_file, positive_int, report_progress
+from common.runtime import load_env_file, positive_int, report_progress, run_cli
 from dataset import dataset_from_args, parser
 
 AUTODL_SUMMARY_URL = "https://www.autodl.art/api/v1"
@@ -160,7 +159,7 @@ def prepare_stage(args, dataset, ids, directory, stage):
     def collect(futures):
         nonlocal generated, consecutive_failures, write_failed
         for future in futures:
-            uid, digest = pending.pop(future)
+            uid = pending.pop(future)
             try:
                 text = future.result()
             except Exception as error:
@@ -170,7 +169,7 @@ def prepare_stage(args, dataset, ids, directory, stage):
                 print(f"{stage} failed at page {uid}: {error}", flush=True)
             else:
                 try:
-                    append_jsonl(path, {"page_uid": uid, "image_sha256": digest, "text": text})
+                    append_jsonl(path, {"page_uid": uid, "text": text})
                 except BaseException:
                     write_failed = True
                     raise
@@ -178,7 +177,7 @@ def prepare_stage(args, dataset, ids, directory, stage):
                 consecutive_failures = 0
             report_progress(stage, reused + generated + len(failed), len(ids), every=25)
 
-    with exclusive_output(target / ".prepare.lock"), closing(ordered_page_images(dataset, ids)) as images:
+    with exclusive_output(target / ".prepare.lock"):
         saved = read_record(settings_path)
         if saved and (
             not matches_prepared_selection(saved.get("dataset"), selection)
@@ -190,23 +189,23 @@ def prepare_stage(args, dataset, ids, directory, stage):
         records = read_page_records(target, recover=True)
         if records and not saved:
             raise ValueError(f"Missing preparation settings in {target}")
+        missing = []
+        for uid in ids:
+            if uid not in records:
+                missing.append(uid)
+                continue
+            if stage == "summary" and not records[uid]["text"].strip():
+                raise ValueError(f"Empty cached summary for page {uid} in {target}")
+            reused += 1
         if saved != settings:
             write_json(settings_path, settings)
         client = None
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with closing(ordered_page_images(dataset, missing)) as images, ThreadPoolExecutor(max_workers=workers) as pool:
             try:
                 for uid, binary in images:
                     collect([future for future in pending if future.done()])
                     if consecutive_failures >= REQUEST_FAILURE_LIMIT:
                         break
-                    digest = sha256(binary).hexdigest()
-                    existing = records.get(uid)
-                    if existing is not None:
-                        if existing["image_sha256"] != digest or (stage == "summary" and not existing["text"].strip()):
-                            raise ValueError(f"Invalid cached {stage} for page {uid} in {target}. Use a new --prepared directory.")
-                        reused += 1
-                        report_progress(stage, reused + generated + len(failed), len(ids), every=25)
-                        continue
                     if client is None:
                         client, generate = make_client(args, stage)
                     if len(pending) == workers:
@@ -214,7 +213,7 @@ def prepare_stage(args, dataset, ids, directory, stage):
                         collect(done)
                         if consecutive_failures >= REQUEST_FAILURE_LIMIT:
                             break
-                    pending[pool.submit(generate, binary)] = uid, digest
+                    pending[pool.submit(generate, binary)] = uid
             finally:
                 try:
                     while pending and not write_failed:
@@ -244,21 +243,21 @@ def prepare(args):
     print(f"Prepared page cache: {directory}", flush=True)
 
 
-def main(argv=None):
-    cli = parser("Prepare page summaries through AutoDL and OCR through a deployed PaddleOCR server")
-    cli.add_argument("--prepared", type=Path, help="Override the prepared page cache")
+def build_parser():
+    cli = parser()
+    cli.add_values(Path, "--prepared")
     cli.add_argument("--stage", choices=("summary", "ocr", "both"), default="both")
-    cli.add_argument("--summary-max-tokens", type=positive_int, default=2048)
-    cli.add_argument("--summary-workers", type=positive_int, default=1)
-    cli.add_argument("--ocr-workers", type=positive_int, default=4)
-    cli.add_argument("--timeout", type=positive_int, default=300)
+    cli.add_values(positive_int, "--summary-max-tokens", default=2048)
+    cli.add_values(positive_int, "--summary-workers", default=1)
+    cli.add_values(positive_int, "--ocr-workers", default=4)
+    cli.add_values(positive_int, "--timeout", default=300)
     load_env_file(ROOT / ".env")
-    cli.add_argument("--ocr-url", default=os.environ.get("PADDLEOCR_URL"),
-                     help="PaddleOCR server base URL (default: PADDLEOCR_URL)")
-    try:
-        prepare(cli.parse_args(argv))
-    except (OSError, ValueError, RuntimeError, httpx.HTTPError) as error:
-        cli.error(str(error))
+    cli.add_argument("--ocr-url", default=os.environ.get("PADDLEOCR_URL"))
+    return cli
+
+
+def main():
+    run_cli(build_parser(), prepare)
 
 
 if __name__ == "__main__":

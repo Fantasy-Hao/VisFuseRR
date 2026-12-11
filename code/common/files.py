@@ -33,12 +33,13 @@ def read_jsonl(path):
     return list(iter_jsonl(path))
 
 
-def read_page_records(directory, *, recover=False):
-    """Read page JSONL. The caller holds the output lock when recovering a torn tail."""
+def read_page_records(directory, *, recover=False, wanted=None):
+    """Read indexed page text, accepting extra fields in older caches."""
     path = directory / "records.jsonl"
     if not path.exists():
         return {}
     records = {}
+    seen = set()
     mode = "r+b" if recover else "rb"
     with path.open(mode) as stream:
         number = 0
@@ -64,20 +65,16 @@ def read_page_records(directory, *, recover=False):
                 if not isinstance(record, dict):
                     raise ValueError("Expected a JSON object")
                 uid = record["page_uid"]
-                digest = record["image_sha256"]
-                if (
-                    set(record) != {"page_uid", "image_sha256", "text"}
-                    or type(uid) is not int or uid < 0
-                    or not isinstance(digest, str) or len(digest) != 64
-                    or any(character not in "0123456789abcdef" for character in digest)
-                    or not isinstance(record["text"], str)
-                ):
-                    raise ValueError("Expected page_uid, SHA-256 and text")
-                if uid in records:
+                page_text = record["text"]
+                if type(uid) is not int or uid < 0 or not isinstance(page_text, str):
+                    raise ValueError("Expected a nonnegative page_uid and text")
+                if uid in seen:
                     raise ValueError(f"Duplicate page_uid {uid}")
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"Invalid page record at {path}:{number}: {error}") from error
-            records[uid] = record
+            seen.add(uid)
+            if wanted is None or uid in wanted:
+                records[uid] = {"page_uid": uid, "text": page_text}
             if recover and not line.endswith(b"\n"):
                 stream.write(b"\n")
                 stream.flush()

@@ -4,12 +4,12 @@ import json
 import re
 from contextlib import contextmanager
 from functools import partial
-from hashlib import sha256
 from time import perf_counter
 
 from common.files import exclusive_output
 from common.pages import is_normalized_box, jpeg_data_url
-from common.runtime import loopback_endpoint, positive_int
+from common.paths import dataset_root
+from common.runtime import loopback_endpoint, positive_int, run_cli
 
 from .checkpoint import Checkpoint
 from .pipeline import infer, rerank_parser, validate_evaluation_dataset
@@ -25,7 +25,7 @@ class QwenListwise:
     THINKING_BUDGET = 32768
     MAX_OUTPUT_TOKENS = 16384
     MAX_CANDIDATES = prompts.MAX_CANDIDATES
-    CHECKPOINT_VERSION = 5
+    CHECKPOINT_VERSION = 6
 
     EVIDENCE_TYPES = ("table", "chart", "figure", "text", "formula", "other")
     EVIDENCE_TAG = re.compile(r"(?:<evidence>|\\boxed\{\s*(?:evidence|Evidence Localization)\s*\})\s*", re.IGNORECASE)
@@ -48,7 +48,7 @@ class QwenListwise:
         with httpx.Client(base_url=loopback_endpoint(base_url), timeout=timeout, trust_env=False) as client:
             yield cls(client, **options)
 
-    def rank_pages(self, query, page_ids, images, texts, *, checkpoint=None):
+    def rank_pages(self, query, page_ids, images, texts):
         payload = {
             "model": self.model,
             "messages": [
@@ -61,14 +61,7 @@ class QwenListwise:
             "thinking_token_budget": self.thinking_budget,
             "include_reasoning": True,
         }
-        if checkpoint is None:
-            return self.request_ranking(payload, page_ids)
-
-        request = [self.CHECKPOINT_VERSION, str(self.client.base_url), page_ids, payload]
-        key = sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-        cached = checkpoint.get(key)
-        result = cached if cached is not None else self.request_ranking(payload, page_ids)
-        return {**result, "request_key": key, "checkpoint_reused": cached is not None}
+        return self.request_ranking(payload, page_ids)
 
     def request_ranking(self, payload, page_ids):
         import httpx
@@ -244,50 +237,46 @@ def open_ranker(args, output_dir):
         ) as model,
         checkpoint_path.open("a+b") as stream,
     ):
-        checkpoint = Checkpoint(stream, batch_size)
-        print(f"Loaded {len(checkpoint.saved)} successful listwise checkpoint records", flush=True)
+        settings = {
+            "version": model.CHECKPOINT_VERSION,
+            "dataset": dataset_root(args).resolve().as_posix(),
+            "base_url": str(model.client.base_url),
+            "model": model.model,
+            "thinking_budget": model.thinking_budget,
+            "completion_budget": model.completion_budget,
+            "max_ocr_chars": model.max_ocr_chars,
+            "max_image_side": model.max_image_side,
+        }
+        checkpoint = Checkpoint(stream, batch_size, settings)
+        print(f"Loaded {len(checkpoint.results)} successful listwise checkpoint records", flush=True)
         print(f"Writing listwise checkpoint to {checkpoint_path} (batch size {batch_size})", flush=True)
-        yield partial(model.rank_pages, checkpoint=checkpoint), checkpoint
+        yield model.rank_pages, checkpoint
 
 
-def main(argv=None):
-    cli = rerank_parser("Save candidate rankings and evidence from a locally served Qwen model")
-    cli.add_argument("--reranker-model-name", default=QwenListwise.DEFAULT_SERVING_NAME,
-                     help="Model name served by vLLM (default: listwise)")
-    cli.add_argument("--base-url", default=QwenListwise.BASE_URL, help="Loopback vLLM endpoint ending in /v1")
-    cli.add_argument(
-        "--workers", type=positive_int, default=2,
-        help="Concurrent local requests (default: 2). The JSONL write batch is twice this size.",
-    )
-    cli.add_argument(
-        "--read-timeout", type=positive_int, default=QwenListwise.READ_TIMEOUT,
-        help=f"Seconds to wait for response data (default: {QwenListwise.READ_TIMEOUT})",
-    )
-    cli.add_argument(
-        "--thinking-budget", type=positive_int, default=QwenListwise.THINKING_BUDGET,
-        help=f"Reasoning token budget (default: {QwenListwise.THINKING_BUDGET})",
-    )
-    cli.add_argument(
-        "--max-tokens", type=positive_int, default=QwenListwise.MAX_OUTPUT_TOKENS,
-        help=f"Final answer token budget (default: {QwenListwise.MAX_OUTPUT_TOKENS})",
-    )
-    cli.add_argument(
-        "--max-ocr-chars", type=positive_int, help="Combined page text characters per page (default: full text)",
-    )
-    cli.add_argument(
-        "--max-image-side", type=positive_int, help="Longest page image side in pixels (default: original size)",
-    )
-    args = cli.parse_args(argv)
+def run_listwise(args):
     if args.topk > QwenListwise.MAX_CANDIDATES:
-        cli.error(f"Local listwise accepts at most {QwenListwise.MAX_CANDIDATES} candidates per query")
-    try:
-        validate_evaluation_dataset(args)
-        infer(
-            args, partial(open_ranker, args), method="listwise",
-            model_name=args.reranker_model_name, workers=args.workers,
-        )
-    except (OSError, ValueError, RuntimeError, ImportError) as error:
-        cli.error(str(error))
+        raise ValueError(f"Local listwise accepts at most {QwenListwise.MAX_CANDIDATES} candidates per query")
+    validate_evaluation_dataset(args)
+    infer(
+        args, partial(open_ranker, args), method="listwise",
+        model_name=args.reranker_model_name, workers=args.workers,
+    )
+
+
+def build_parser():
+    cli = rerank_parser()
+    cli.add_argument("--reranker-model-name", default=QwenListwise.DEFAULT_SERVING_NAME)
+    cli.add_argument("--base-url", default=QwenListwise.BASE_URL)
+    cli.add_values(positive_int, "--workers", default=2)
+    cli.add_values(positive_int, "--read-timeout", default=QwenListwise.READ_TIMEOUT)
+    cli.add_values(positive_int, "--thinking-budget", default=QwenListwise.THINKING_BUDGET)
+    cli.add_values(positive_int, "--max-tokens", default=QwenListwise.MAX_OUTPUT_TOKENS)
+    cli.add_values(positive_int, "--max-ocr-chars", "--max-image-side")
+    return cli
+
+
+def main():
+    run_cli(build_parser(), run_listwise)
 
 
 if __name__ == "__main__":

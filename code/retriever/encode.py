@@ -8,7 +8,7 @@ import numpy as np
 
 from common.pages import TEXT_STAGES, corpus_pages, load_page_text, open_rgb, ordered_page_images
 from common.paths import DEFAULT_TEXT_MODE, ROOT, query_dataset_folder, text_mode
-from common.runtime import IMAGE_SIZE, local_device, local_options, positive_int, report_progress
+from common.runtime import IMAGE_SIZE, local_device, local_options, positive_int, report_progress, run_cli
 from dataset import dataset_from_args, parser
 
 from .embeddings import archive_path, save_embeddings
@@ -111,16 +111,10 @@ EMBEDDERS = {
 def encoder_options(cli):
     cli.add_argument(
         "--embedding-model-name", "--visual-embedding-model-name", choices=EMBEDDERS,
-        default=DEFAULT_EMBEDDER, help=f"Visual retrieval encoder (default: {DEFAULT_EMBEDDER})",
+        default=DEFAULT_EMBEDDER,
     )
-    cli.add_argument(
-        "--text-embedding-model-name", choices=EMBEDDERS,
-        help="Text retrieval encoder (defaults to the visual encoder)",
-    )
-    cli.add_argument(
-        "--text-mode", choices=TEXT_STAGES, default=DEFAULT_TEXT_MODE,
-        help="Page text for embedding (default: vlm+ocr)",
-    )
+    cli.add_argument("--text-embedding-model-name", choices=EMBEDDERS)
+    cli.add_argument("--text-mode", choices=TEXT_STAGES, default=DEFAULT_TEXT_MODE)
 
 
 def encode_items(model, items, batch_size, role, label, count, *, reduce_on_oom=False):
@@ -166,8 +160,7 @@ def encode_items(model, items, batch_size, role, label, count, *, reduce_on_oom=
 
 def image_inputs(dataset, pages):
     with closing(ordered_page_images(dataset, pages)) as images:
-        for uid, binary in images:
-            pages[uid].verify_image(uid, binary)
+        for _, binary in images:
             yield {"type": "image", "image": open_rgb(binary)}
 
 
@@ -224,22 +217,18 @@ def encode(args):
     print(f"Saved embeddings to {path}", flush=True)
 
 
-def main(argv=None):
-    cli = parser("Encode queries, prepared page text and page images in dense mode")
+def build_parser():
+    cli = parser()
     encoder_options(cli)
-    cli.add_argument("--embedding-model", type=Path, help="Override the local model directory")
-    cli.add_argument("--text-embedding-model", type=Path, help="Override the local text encoder directory")
-    cli.add_argument("--prepared", type=Path, help="Override the prepared page cache")
-    cli.add_argument("--ocr-dir", type=Path, help="Read OCR from an existing directory containing records.jsonl and settings.json")
-    cli.add_argument("--embeddings", type=Path, help="Output .npz file for both query and page modalities")
+    cli.add_values(Path, "--embedding-model", "--text-embedding-model", "--prepared", "--ocr-dir", "--embeddings")
     local_options(cli)
-    cli.add_argument("--text-batch-size", type=positive_int, help="Override batch size for page text and queries")
-    cli.add_argument("--image-batch-size", type=positive_int, help="Override batch size for page images")
-    cli.add_argument("--reduce-batch-on-oom", action="store_true", help="Retry the current batch at a smaller size on CUDA OOM")
-    try:
-        encode(cli.parse_args(argv))
-    except (OSError, ValueError, ImportError, RuntimeError) as error:
-        cli.error(str(error))
+    cli.add_values(positive_int, "--text-batch-size", "--image-batch-size")
+    cli.add_argument("--reduce-batch-on-oom", action="store_true")
+    return cli
+
+
+def main():
+    run_cli(build_parser(), encode)
 
 
 if __name__ == "__main__":

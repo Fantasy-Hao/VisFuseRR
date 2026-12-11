@@ -6,6 +6,7 @@ from pathlib import Path
 from common.files import read_jsonl, write_json, write_jsonl
 from common.pages import query_key
 from common.paths import results_dir
+from common.runtime import run_cli
 from dataset import dataset_from_args
 
 from .listwise import QwenListwise
@@ -81,6 +82,7 @@ def baseline_rankings(args, dataset, queries, rows):
 
 
 def evaluate_saved(args):
+    validate_evaluation_dataset(args)
     is_listwise = args.method == "listwise"
     default_model = QwenListwise.DEFAULT_SERVING_NAME if is_listwise else DEFAULT_RERANKER
     output_dir = rerank_dir(args, args.method, args.reranker_model_name or default_model)
@@ -110,20 +112,16 @@ def evaluate_saved(args):
     print(f"Recall@5: {metrics['before']['micro']['Recall@5']:.4f} -> {metrics['after']['micro']['Recall@5']:.4f}", flush=True)
 
 
-def main(argv=None):
-    cli = rerank_parser("Build rankings and evaluate saved reranker inference", topk=None)
+def build_parser():
+    cli = rerank_parser(topk=None)
     cli.add_argument("method", nargs="?", choices=("pointwise", "listwise"), default="pointwise")
-    cli.add_argument(
-        "--reranker-model-name",
-        help="Model name used for the inference output path",
-    )
-    cli.add_argument("--scores", type=Path, help="Override the input rerank_scores.jsonl file")
-    args = cli.parse_args(argv)
-    try:
-        validate_evaluation_dataset(args)
-        evaluate_saved(args)
-    except (OSError, ValueError) as error:
-        cli.error(str(error))
+    cli.add_argument("--reranker-model-name")
+    cli.add_values(Path, "--scores")
+    return cli
+
+
+def main():
+    run_cli(build_parser(), evaluate_saved)
 
 
 if __name__ == "__main__":

@@ -185,19 +185,18 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
         print(f"Saved {method} metrics to {path}", flush=True)
 
 
-def retrieval_parser(description):
-    cli = parser(description)
+def retrieval_parser():
+    cli = parser()
     encoder_options(cli)
-    cli.add_argument("--embeddings", type=Path, help="Embedding .npz file for both retrieval modalities")
-    cli.add_argument("--allow-moved-archive", action="store_true", help="Allow the saved dataset path to differ")
-    cli.add_argument("--topk", type=positive_int, default=10, help="Number of final pages to return (default: 10)")
-    cli.add_argument("--image-topk", type=positive_int, default=20, help="Image candidates before union (default: 20)")
-    cli.add_argument("--text-topk", type=positive_int, default=20, help="Text candidates before union (default: 20)")
+    cli.add_values(Path, "--embeddings")
+    cli.add_argument("--allow-moved-archive", action="store_true")
+    cli.add_values(positive_int, "--topk", default=10)
+    cli.add_values(positive_int, "--image-topk", "--text-topk", default=20)
     return cli
 
 
-def run_cli(cli, run, argv):
-    args = cli.parse_args(argv)
+def run_cli(cli, run):
+    args = cli.parse_args()
     try:
         run(args)
     except (BadZipFile, EOFError) as error:

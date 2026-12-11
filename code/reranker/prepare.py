@@ -7,31 +7,118 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
 from copy import copy
 from functools import partial
-from hashlib import sha256
 from io import BytesIO
-from itertools import islice
 from pathlib import Path
 from random import Random
 
 import httpx
 from PIL import Image
 
-from common.files import atomic_output, exclusive_output, read_record, write_json, write_json_line
+from common.files import atomic_output, exclusive_output, iter_jsonl, write_json_line
 from common.pages import SUMMARY_MODEL, normalize_box, ordered_page_images
 from common.paths import ROOT, query_dataset_folder
-from common.runtime import load_env_file, positive_int
+from common.runtime import load_env_file, positive_int, run_cli
 from dataset import dataset_from_args, parser
 from retriever.prepare import AUTODL_SUMMARY_URL
 
 from .page_text import combined_text, prepared_text
-from .prompts import FORMAT_VERSION, MAX_CANDIDATES, format_output, swift_messages
-from .teacher import GENERATE, VERIFY_ANSWER, VERIFY_EVIDENCE, verified_reasons
+from .prompts import MAX_CANDIDATES, format_output, parse_think_answer, swift_messages, validate_student_output
+from .teacher import verified_reasons
 
 TRAIN_DATASETS = ("docscope", "tat_dqa", "vidore_v3")
 MIXED_DATASETS = ("vidore_v3", "docscope", "tat_dqa")
 MIXED_TARGET = 5000
 TAT_BATCH_SIZE = 128
 DEFAULT_WORKERS = 64
+
+
+def flush_jsonl(stream):
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def recover_jsonl_tail(path):
+    if not path.exists():
+        return
+    with path.open("r+b") as stream:
+        while True:
+            position = stream.tell()
+            line = stream.readline()
+            if not line:
+                return
+            try:
+                json.loads(line.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                if line.endswith(b"\n"):
+                    raise ValueError(f"Invalid JSON at {path}:{position}") from error
+                stream.truncate(position)
+                stream.flush()
+                os.fsync(stream.fileno())
+                return
+            if not line.endswith(b"\n"):
+                stream.write(b"\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+                return
+
+
+def jsonl_count(path):
+    recover_jsonl_tail(path)
+    return sum(1 for _ in iter_jsonl(path)) if path.exists() else 0
+
+
+def sample_identity(report):
+    dataset = report.get("dataset")
+    qid = report.get("qid")
+    source_qid = report.get("source_qid")
+    candidates = report.get("candidate_page_uids")
+    if dataset is None or qid is None or source_qid is None or not isinstance(candidates, list):
+        return None
+    return dataset, qid, source_qid, tuple(candidates)
+
+
+def load_completed(info_path, mode):
+    completed = set()
+    lines = set()
+    if not info_path.exists():
+        return completed, 0
+    recover_jsonl_tail(info_path)
+    for report in iter_jsonl(info_path):
+        if report.get(mode) == "written":
+            identity = sample_identity(report)
+            line = report.get("output_lines", {}).get(mode)
+            if identity is None or type(line) is not int or line < 1 or line in lines:
+                raise ValueError(f"Invalid {mode} training row mapping in {info_path}")
+            completed.add(identity)
+            lines.add(line)
+    if len(lines) != max(lines, default=0):
+        raise ValueError(f"Missing {mode} training row mapping in {info_path}")
+    return completed, len(lines)
+
+
+def open_outputs(stack, directory, modes):
+    streams, info_streams, completed, counts = {}, {}, {}, {}
+    for mode in modes:
+        path = directory / f"{mode}.jsonl"
+        info = directory / f"{mode}_info.jsonl"
+        completed[mode], counts[mode] = load_completed(info, mode)
+        actual = jsonl_count(path)
+        if actual < counts[mode]:
+            raise ValueError(
+                f"{path} has {actual} rows and {info.name} maps {counts[mode]}. "
+                "Restore the matching files before appending."
+            )
+        if actual > counts[mode]:
+            with path.open("r+b") as stream:
+                for _ in range(counts[mode]):
+                    if not stream.readline():
+                        raise ValueError(f"Could not reconcile {path}")
+                stream.truncate(stream.tell())
+                stream.flush()
+                os.fsync(stream.fileno())
+        streams[mode] = stack.enter_context(path.open("a", encoding="utf-8", newline="\n"))
+        info_streams[mode] = stack.enter_context(info.open("a", encoding="utf-8", newline="\n"))
+    return streams, info_streams, counts, completed
 
 
 def sample_candidates(dataset_name, query, training_pages, seed):
@@ -104,7 +191,7 @@ def distillation_reason(query, strengths, boxes):
 
 def cache_images(dataset, rankings, directory, *, write):
     page_ids = sorted({uid for ids in rankings.values() for uid in ids})
-    paths, sizes, digests = {}, {}, {}
+    paths, sizes = {}, {}
     with closing(ordered_page_images(dataset, page_ids)) as source:
         for uid, binary in source:
             with Image.open(BytesIO(binary)) as image:
@@ -113,13 +200,12 @@ def cache_images(dataset, rankings, directory, *, write):
                     raise ValueError(f"Unsupported page image format {image.format} for page {uid}")
                 sizes[uid] = image.size
             if write:
-                digests[uid] = sha256(binary).hexdigest()
-                path = directory / "images" / (digests[uid] + suffix)
+                path = directory / "images" / (str(uid) + suffix)
                 if not path.is_file():
                     with atomic_output(path, mode="wb") as stream:
                         stream.write(binary)
                 paths[uid] = path
-    return paths, sizes, digests
+    return paths, sizes
 
 
 def evidence_regions(candidates, boxes):
@@ -138,32 +224,22 @@ def covered_facts(query, candidates, regions, draft):
     return all(any(tuple(option) in cited for option in alternatives) for alternatives in query.get("gt_facts", []))
 
 
-def teacher_record(client, query, regions, paths, page_texts, args, directory):
-    request = [SUMMARY_MODEL, GENERATE, VERIFY_ANSWER, VERIFY_EVIDENCE, args.teacher_max_tokens,
-               args.teacher_image_side, query["query"], query["gt_answer"], query.get("gt_scale"),
-               regions,
-               {index: [paths[index - 1].name, page_texts[index - 1]] for index in regions}]
-    digest = sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-    path = directory / "teacher" / f"{digest}.json"
-    cached = read_record(path)
-    if cached:
-        return cached, True
+def teacher_draft(client, query, regions, paths, page_texts, args):
     binaries = [path.read_bytes() if index in regions else None for index, path in enumerate(paths, 1)]
     try:
         draft, history = verified_reasons(
             client, query, regions, binaries, page_texts, query["gt_answer"], query.get("gt_scale", ""), args,
         )
-    except httpx.HTTPStatusError as error:
-        if error.response.status_code not in (400, 413, 422):
-            raise
-        return {"draft": None, "history": [{"stage": "teacher_request", "http_status": error.response.status_code}]}, False
-    result = {"draft": draft, "history": history}
-    if draft is not None or not any("stage" in event for event in history):
-        write_json(path, result)
-    return result, False
+    except httpx.HTTPError as error:
+        return None, "teacher_request_failed", error
+    if draft is not None:
+        return draft, None, None
+    status = "invalid_teacher_response" if history and "stage" in history[-1] else "teacher_rejected"
+    return None, status, None
 
 
-def build_row(query, *, args, client, selections, directory, paths, texts, image_sizes, export_rl):
+def build_row(query, *, args, client, selections, paths, texts, image_sizes, export_rl,
+              skip_modes=()):
     qid = query["qid"]
     origins, reason = selections[qid]
     ids = list(origins)
@@ -174,11 +250,15 @@ def build_row(query, *, args, client, selections, directory, paths, texts, image
     regions = evidence_regions(ids, {uid: boxes[uid] for uid in ids if strengths[uid] and boxes.get(uid)})
     report = {"qid": qid, "source_qid": query["source_qid"], "candidate_page_uids": ids,
               "candidate_sources": list(origins.values()),
-              "unsampled_evidence_page_uids": sorted(set(query["gt_pages"]) - set(ids)),
               "grades": grades, "target_ranking": ordering, "regions": regions,
               "rl": reason or "eligible",
               "sft": reason or distillation_reason(query, strengths, boxes) or "eligible"}
     rows = {}
+    if "rl" in skip_modes:
+        report["rl"] = "already_written"
+        export_rl = False
+    if "sft" in skip_modes:
+        report["sft"] = "already_written"
     export_sft = client is not None and report["sft"] == "eligible"
     if reason is not None or not (export_rl or export_sft):
         return report, rows
@@ -188,24 +268,29 @@ def build_row(query, *, args, client, selections, directory, paths, texts, image
     messages = swift_messages(query["query"], page_texts)
     row = {"messages": messages, "images": [path.relative_to(args.output).as_posix() for path in row_paths]}
     if export_rl:
-        solution = {"format_version": FORMAT_VERSION, "grades": grades,
+        solution = {"grades": grades,
                     "boxes": {index: [r["bbox"] for r in rs] for index, rs in regions.items()}}
         rows["rl"] = {**row, "solution": json.dumps(solution, separators=(",", ":"))}
     if export_sft:
-        try:
-            result, reused = teacher_record(client, query, regions, row_paths, page_texts, args, directory)
-        except httpx.HTTPError as error:
-            raise RuntimeError(f"Teacher request failed for {query['source_qid']}: {error}") from error
-        report["teacher"] = {"reused": reused, "history": result["history"]}
-        draft = result["draft"]
-        if not draft:
-            report["sft"] = ("invalid_teacher_response" if any("stage" in event for event in result["history"])
-                             else "teacher_rejected")
+        draft, status, error = teacher_draft(client, query, regions, row_paths, page_texts, args)
+        if draft and not covered_facts(query, ids, regions, draft):
+            status = "required_fact_not_cited"
+        accepted_model = args.teacher_model
+        if status and args.fallback_teacher_model:
+            fallback_args = copy(args)
+            fallback_args.teacher_model = args.fallback_teacher_model
+            draft, status, error = teacher_draft(
+                client, query, regions, row_paths, page_texts, fallback_args,
+            )
+            if draft and not covered_facts(query, ids, regions, draft):
+                status = "required_fact_not_cited"
+            accepted_model = fallback_args.teacher_model
+        if status:
+            report["sft"] = status
+            if error is not None:
+                report["error"] = error
             return report, rows
-        report["teacher"]["verified_draft"] = draft
-        if not covered_facts(query, ids, regions, draft):
-            report["sft"] = "required_fact_not_cited"
-            return report, rows
+        report["accepted_model"] = accepted_model
         by_id = {item["id"]: item for item in draft["pages"]}
         evidence = [{"id": index, "evidence_boxes": [r["bbox"] for r in rs
                      if r["id"] in by_id[index]["region_ids"]], "relevance": grades[index - 1],
@@ -218,54 +303,119 @@ def build_row(query, *, args, client, selections, directory, paths, texts, image
         answer = draft["answer"]
         answer = [str(span).strip() for span in answer] if isinstance(answer, list) else str(answer).strip()
         content = format_output(evidence, ordering, analysis=draft["analysis"], reasoning=reasoning, answer=answer)
+        validate_student_output(parse_think_answer(content), len(ids))
         rows["sft"] = {**row, "messages": [*messages, {"role": "assistant", "content": content}]}
     return report, rows
 
 
 def build_rows(args, dataset, client, queries, texts, selections, directory, streams, *,
-               remaining=None, total_queries=None):
+               info_streams, output_lines, completed, remaining=None,
+               total_queries=None):
     total_queries = len(queries) if total_queries is None else total_queries
-    exporting = client is not None or "rl" in streams
     quota_status = "eligible" if args.mode == "preview" else "written"
-    rankings = {qid: list(origins) for qid, (origins, reason) in selections.items() if reason is None}
-    paths, image_sizes, digests = cache_images(dataset, rankings, directory, write=exporting)
-    if exporting:
-        tables = prepared_text(args, set(digests.values()))
-        texts = {uid: combined_text(tables, digest, texts.get(uid, "")) for uid, digest in digests.items()}
-    build = partial(build_row, args=args, selections=selections, directory=directory, paths=paths,
-                    texts=texts, image_sizes=image_sizes, export_rl="rl" in streams)
     counts = Counter()
-    pending = iter(queries)
+    outputs = tuple(streams)
+    pending = []
+    rankings = {}
+    for query in queries:
+        qid = query["qid"]
+        origins, reason = selections[qid]
+        identity = (args.dataset_name, qid, query["source_qid"], tuple(origins))
+        skipped = {mode for mode in outputs if identity in completed[mode]}
+        if not outputs or len(skipped) < len(outputs):
+            pending.append((query, skipped))
+            if reason is None:
+                rankings[qid] = list(origins)
+    if not pending:
+        return counts
+
+    paths, image_sizes = cache_images(dataset, rankings, directory, write=bool(outputs))
+    if paths:
+        page_ids = set(paths)
+        tables = prepared_text(args, dataset, page_ids)
+        texts = {uid: combined_text(tables, uid, texts.get(uid, "")) for uid in page_ids}
+    build = partial(build_row, args=args, selections=selections, paths=paths,
+                    texts=texts, image_sizes=image_sizes, export_rl="rl" in streams)
     executor_context = ThreadPoolExecutor(max_workers=args.workers) if client is not None else nullcontext()
+    shuffle = Random(args.seed)
+
+    def commit_batch(batch_rows):
+        for mode, entries in batch_rows.items():
+            if not entries:
+                continue
+            shuffle.shuffle(entries)
+            for _, row in entries:
+                write_json_line(streams[mode], row)
+            flush_jsonl(streams[mode])
+            # Commit mappings in training-row order so recovery can keep a complete prefix.
+            for report, _ in entries:
+                output_lines[mode] += 1
+                fields = ("qid", "source_qid", "candidate_page_uids", "candidate_sources",
+                          "grades", "target_ranking", "regions")
+                info_report = {key: report[key] for key in fields}
+                info_report.update(dataset=args.dataset_name, seed=args.seed,
+                                   output_lines={mode: output_lines[mode]})
+                info_report[mode] = "written"
+                if mode == "sft":
+                    info_report["accepted_model"] = report["accepted_model"]
+                write_json_line(info_streams[mode], info_report)
+            flush_jsonl(info_streams[mode])
+
     with executor_context as executor:
-        while True:
+        cursor = 0
+        while cursor < len(pending):
             slots = args.workers if remaining is None else remaining.get("sft", 0) - counts["sft:written"]
-            teacher = client if slots > 0 else None
-            batch_size = min(args.workers, slots) if teacher is not None else args.workers
-            batch = list(islice(pending, batch_size))
-            if not batch:
-                break
-            worker = partial(build, client=teacher)
-            results = executor.map(worker, batch) if teacher is not None else map(worker, batch)
-            for report, rows in results:
+            teacher_used = client is not None and slots > 0
+            if teacher_used:
+                batch_size = min(args.workers, slots)
+            elif remaining is None:
+                batch_size = args.workers
+            else:
+                needed = [budget - counts[f"{mode}:{quota_status}"]
+                          for mode, budget in remaining.items()]
+                batch_size = min(args.workers, max(needed, default=0))
+                if batch_size <= 0:
+                    break
+            batch = pending[cursor:cursor + batch_size]
+            cursor += len(batch)
+            if teacher_used:
+                futures = [executor.submit(build, query, client=client, skip_modes=skipped)
+                           for query, skipped in batch]
+                results = (future.result for future in futures)
+            else:
+                results = (partial(build, query, client=None, skip_modes=skipped)
+                           for query, skipped in batch)
+            batch_rows = {mode: [] for mode in outputs}
+            batch_error = None
+            for (query, _), result in zip(batch, results, strict=True):
+                try:
+                    report, rows = result()
+                except Exception as error:
+                    if batch_error is None:
+                        batch_error = (query["source_qid"], error)
+                    continue
                 if remaining is not None:
-                    report["dataset"] = args.dataset_name
                     for mode, budget in remaining.items():
-                        if counts[f"{mode}:{quota_status}"] >= budget:
+                        if counts[f"{mode}:{quota_status}"] >= budget and report[mode] != "already_written":
                             report[mode] = "quota_reached"
                 for mode, row in rows.items():
                     if report[mode] == "eligible":
-                        write_json_line(streams[mode], row)
+                        batch_rows[mode].append((report, row))
                         report[mode] = "written"
-                write_json_line(streams["audit"], report)
+                if batch_error is None and "error" in report:
+                    batch_error = (report["source_qid"], report["error"])
                 counts.update([f"rl:{report['rl']}", f"sft:{report['sft']}"])
-                if remaining is not None and all(counts[f"{mode}:{quota_status}"] >= budget
-                                                for mode, budget in remaining.items()):
-                    return counts
                 qid = report["qid"]
                 if total_queries <= 20 or (qid + 1) % 25 == 0:
                     print(f"{qid + 1}/{total_queries} {report['source_qid']}: "
                           f"RL={report['rl']} SFT={report['sft']}", flush=True)
+            commit_batch(batch_rows)
+            if batch_error is not None:
+                source_qid, error = batch_error
+                raise RuntimeError(f"Failed to prepare {args.dataset_name}/{source_qid}: {error}") from error
+            if remaining is not None and all(counts[f"{mode}:{quota_status}"] >= budget
+                                             for mode, budget in remaining.items()):
+                return counts
     return counts
 
 
@@ -305,112 +455,89 @@ def prepare(args):
                   for query in queries}
     args.output = args.output.resolve()
     selection = query_dataset_folder(args)
-    directory = args.output / "reranker" / "prepared" / selection
+    directory = args.output / "reranker" / "prepared"
+    directory.mkdir(parents=True, exist_ok=True)
+    image_directory = directory / selection
     if args.limit is not None:
-        directory /= f"first_{args.limit}"
+        image_directory /= f"first_{args.limit}"
     outputs = ("rl", "sft") if args.mode == "both" else () if args.mode == "preview" else (args.mode,)
-    audit = "audit" if args.mode == "both" else f"audit_{args.mode}"
-    with teacher_client(args) as teacher, exclusive_output(directory / ".prepare.lock"):
-        with ExitStack() as stack:
-            streams = {mode: stack.enter_context(atomic_output(directory / f"{mode}.jsonl", encoding="utf-8"))
-                       for mode in outputs}
-            streams["audit"] = stack.enter_context(atomic_output(directory / f"{audit}.jsonl", encoding="utf-8"))
-            counts = build_rows(args, dataset, teacher, queries, texts, selections, directory, streams)
-        write_json(directory / f"report_{args.mode}.json", {
-            "mode": args.mode, "dataset": selection.as_posix(), "teacher_model": SUMMARY_MODEL,
-            "candidate_count": MAX_CANDIDATES, "seed": args.seed, "format_version": FORMAT_VERSION,
-            "queries": len(queries), "counts": counts,
-            "max_ocr_chars": args.max_ocr_chars,
-        })
+    with teacher_client(args) as teacher, exclusive_output(directory / ".prepare.lock"), ExitStack() as stack:
+        streams, info_streams, output_lines, completed = open_outputs(stack, directory, outputs)
+        counts = build_rows(
+            args, dataset, teacher, queries, texts, selections, image_directory, streams,
+            info_streams=info_streams, output_lines=output_lines, completed=completed,
+        )
     print(f"{directory}: {dict(counts)}", flush=True)
-    if outputs and not any(counts[f"{mode}:written"] for mode in outputs):
-        raise ValueError(f"No training rows written. Check report_{args.mode}.json in {directory}")
-    if args.mode == "both" and not all(counts[f"{mode}:written"] for mode in outputs):
-        raise ValueError(f"Incomplete export. Check report_{args.mode}.json in {directory}")
 
 
-def prepare_mixed(args):
+def prepare_combined(args):
     if any(value is not None for value in (args.dataset, args.subset, args.split, args.limit)):
         raise ValueError("Use --dataset-name to apply --dataset, --subset, --split or --limit to a single dataset")
     args.output = args.output.resolve()
-    directory = args.output / "reranker" / "prepared" / "mixed"
+    directory = args.output / "reranker" / "prepared"
+    directory.mkdir(parents=True, exist_ok=True)
     targets = ("rl", "sft") if args.mode in ("preview", "both") else (args.mode,)
     outputs = () if args.mode == "preview" else targets
     key = "written" if outputs else "eligible"
-    remaining = dict.fromkeys(targets, MIXED_TARGET)
-    counts_by_dataset = {}
-    report_path = directory / f"report_{args.mode}.json"
-    audit = "audit" if args.mode == "both" else f"audit_{args.mode}"
     with teacher_client(args) as teacher, exclusive_output(directory / ".prepare.lock"):
         with ExitStack() as stack:
-            streams = {mode: stack.enter_context(atomic_output(directory / f"{mode}.jsonl", encoding="utf-8"))
-                       for mode in outputs}
-            streams["audit"] = stack.enter_context(atomic_output(directory / f"{audit}.jsonl", encoding="utf-8"))
+            streams, info_streams, output_lines, completed = open_outputs(stack, directory, outputs)
+            remaining = {
+                mode: max(0, MIXED_TARGET - output_lines.get(mode, 0))
+                for mode in targets
+            }
             for name in MIXED_DATASETS:
                 if not any(remaining.values()):
                     break
                 source = copy(args)
                 source.dataset_name = name
                 dataset, queries, texts, training_pages = load_training_data(source)
-                counts = counts_by_dataset[name] = Counter()
                 batch_size = TAT_BATCH_SIZE if name == "tat_dqa" else len(queries)
                 for start in range(0, len(queries), batch_size):
                     if not any(remaining.values()):
                         break
                     batch = queries[start:start + batch_size]
-                    selections = {}
-                    rl_only = "rl" in remaining and remaining.get("sft", 0) == 0
-                    eligible_rl = 0
-                    for query in batch:
-                        selection = sample_candidates(name, query, training_pages, args.seed)
-                        selections[query["qid"]] = selection
-                        if rl_only and selection[1] is None:
-                            eligible_rl += 1
-                            if eligible_rl == remaining["rl"]:
-                                break
-                    batch = batch[:len(selections)]
+                    selections = {
+                        query["qid"]: sample_candidates(name, query, training_pages, args.seed)
+                        for query in batch
+                    }
                     batch_counts = build_rows(
                         source, dataset, teacher, batch, texts, selections,
-                        directory / name, streams, remaining=remaining, total_queries=len(queries),
+                        directory / name, streams, info_streams=info_streams,
+                        output_lines=output_lines, completed=completed,
+                        remaining=remaining, total_queries=len(queries),
                     )
-                    counts.update(batch_counts)
                     for mode in targets:
                         remaining[mode] -= batch_counts[f"{mode}:{key}"]
-            write_json(report_path, {
-                "mode": args.mode, "target_rows": MIXED_TARGET, "seed": args.seed,
-                "format_version": FORMAT_VERSION, "counts_by_dataset": counts_by_dataset,
-                "totals": {mode: MIXED_TARGET - remaining[mode] for mode in targets},
-                "remaining": remaining,
-            })
             if outputs and any(remaining.values()):
-                raise ValueError(f"Could not reach {MIXED_TARGET} rows for every requested output. See {report_path}")
-    print(f"Mixed preparation report: {report_path}", flush=True)
+                raise ValueError(f"Could not reach {MIXED_TARGET} rows. Remaining rows: {remaining}")
+    print(f"{directory}: {output_lines}", flush=True)
 
 
-def main(argv=None):
-    cli = parser("Build multimodal ms-swift training rows from sampled document pages")
+def build_parser():
+    cli = parser()
     cli.set_defaults(dataset_name=None)
-    cli.epilog = (
-        f"Without --dataset-name, build up to {MIXED_TARGET:,} rows per requested output "
-        "from ViDoRe V3 and DocScope dev, then fill the remainder from TAT-DQA train."
-    )
     cli.add_argument("--mode", choices=("preview", "sft", "rl", "both"), default="preview")
-    cli.add_argument("--seed", type=int, default=42, help="Reproducible candidate sampling seed")
-    cli.add_argument("--workers", type=positive_int, default=DEFAULT_WORKERS,
-                     help=f"Concurrent SFT teacher queries (default: {DEFAULT_WORKERS})")
-    cli.add_argument("--max-ocr-chars", type=positive_int,
-                     help="Combined page text characters per page (default: full text)")
-    cli.add_argument("--teacher-image-side", type=positive_int, default=1800)
-    cli.add_argument("--teacher-max-tokens", type=positive_int, default=4096)
-    cli.add_argument("--timeout", type=positive_int, default=300)
-    try:
-        args = cli.parse_args(argv)
-        if args.dataset_name is None:
-            prepare_mixed(args)
-        else:
-            prepare(args)
-    except (OSError, ValueError, RuntimeError, httpx.HTTPError) as error:
-        cli.error(str(error))
+    cli.add_values(int, "--seed", default=42)
+    cli.add_values(positive_int, "--workers", default=DEFAULT_WORKERS)
+    cli.add_values(positive_int, "--max-ocr-chars")
+    cli.add_values(positive_int, "--teacher-image-side", default=1800)
+    cli.add_argument("--teacher-model", default=SUMMARY_MODEL)
+    cli.add_argument("--fallback-teacher-model")
+    cli.add_values(positive_int, "--teacher-max-tokens", default=4096)
+    cli.add_values(positive_int, "--timeout", default=300)
+    return cli
+
+
+def prepare_training(args):
+    if args.fallback_teacher_model == args.teacher_model:
+        raise ValueError("--fallback-teacher-model must differ from --teacher-model")
+    run = prepare_combined if args.dataset_name is None else prepare
+    run(args)
+
+
+def main():
+    run_cli(build_parser(), prepare_training)
 
 
 if __name__ == "__main__":
