@@ -154,9 +154,9 @@ def evidence_parts(regions, binaries, side, page_texts):
 
 def generate_json(client, prompt, parts, max_tokens, model):
     options = (
-        {"max_completion_tokens": max_tokens}
+        {"reasoning_effort": "high", "max_completion_tokens": max_tokens}
         if model.startswith("gpt-")
-        else {"temperature": 0, "thinking": {"type": "disabled"}, "max_tokens": max_tokens}
+        else {"thinking": {"type": "enabled"}, "max_tokens": max_tokens}
     )
     reply = post_json(client, "chat/completions", {
         "model": model,

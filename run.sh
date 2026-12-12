@@ -8,7 +8,7 @@ Usage: bash run.sh COMMAND [OPTIONS]
 
   serve-ocr           Start the full PaddleOCR page parsing service on the OCR server
   prepare             Generate AutoDL page summaries and/or OCR Markdown
-  prepare-reranker    Build or preview the 5,000-row mixed SFT/RL datasets
+  prepare-reranker    Build or preview SFT/RL rows in per-dataset folders
   encode              Encode queries, images and page text into an NPZ archive
   retrieve            Search with Dense GQR (aliases: retrieve-dense-gqr, retrieve-gqr)
   retrieve-fusion     Search with the fusion baselines

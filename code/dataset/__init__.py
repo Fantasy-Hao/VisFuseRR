@@ -20,14 +20,17 @@ DATASETS = {
 }
 
 
-def parser():
+def parser(*, custom_output=True):
     cli = ArgumentParser()
     cli.add_argument("--dataset-name", choices=DATASETS, default="mmdocir")
     cli.add_values(Path, "--dataset")
     cli.add_argument("--split", choices=SPLITS)
     cli.add_argument("--subset")
     cli.add_values(positive_int, "--limit")
-    cli.add_values(Path, "--output", default=ROOT / "output")
+    if custom_output:
+        cli.add_values(Path, "--output", default=ROOT / "output")
+    else:
+        cli.set_defaults(output=ROOT / "output")
     return cli
 
 

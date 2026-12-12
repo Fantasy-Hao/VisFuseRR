@@ -16,7 +16,7 @@ from PIL import Image
 
 from common.files import atomic_output, exclusive_output, iter_jsonl, write_json_line
 from common.pages import SUMMARY_MODEL, normalize_box, ordered_page_images
-from common.paths import ROOT, query_dataset_folder
+from common.paths import ROOT, dataset_folder, results_dir
 from common.runtime import load_env_file, positive_int, run_cli
 from dataset import dataset_from_args, parser
 from retriever.prepare import AUTODL_SUMMARY_URL
@@ -96,16 +96,19 @@ def load_completed(info_path, mode):
     return completed, len(lines)
 
 
-def open_outputs(stack, directory, modes):
+def open_outputs(stack, args, directory, modes):
     streams, info_streams, completed, counts = {}, {}, {}, {}
+    index_directory = results_dir(args, directory)
     for mode in modes:
-        path = directory / f"{mode}.jsonl"
-        info = directory / f"{mode}_info.jsonl"
+        path = directory / mode / f"{mode}.jsonl"
+        info = index_directory / mode / f"{mode}_info.jsonl"
         completed[mode], counts[mode] = load_completed(info, mode)
         actual = jsonl_count(path)
+        if actual and not info.exists():
+            raise ValueError(f"Missing training row index {info} for {path}")
         if actual < counts[mode]:
             raise ValueError(
-                f"{path} has {actual} rows and {info.name} maps {counts[mode]}. "
+                f"{path} has {actual} rows and {info} maps {counts[mode]}. "
                 "Restore the matching files before appending."
             )
         if actual > counts[mode]:
@@ -116,6 +119,8 @@ def open_outputs(stack, directory, modes):
                 stream.truncate(stream.tell())
                 stream.flush()
                 os.fsync(stream.fileno())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        info.parent.mkdir(parents=True, exist_ok=True)
         streams[mode] = stack.enter_context(path.open("a", encoding="utf-8", newline="\n"))
         info_streams[mode] = stack.enter_context(info.open("a", encoding="utf-8", newline="\n"))
     return streams, info_streams, counts, completed
@@ -453,18 +458,16 @@ def prepare(args):
     dataset, queries, texts, training_pages = load_training_data(args)
     selections = {query["qid"]: sample_candidates(args.dataset_name, query, training_pages, args.seed)
                   for query in queries}
-    args.output = args.output.resolve()
-    selection = query_dataset_folder(args)
-    directory = args.output / "reranker" / "prepared"
-    directory.mkdir(parents=True, exist_ok=True)
-    image_directory = directory / selection
+    root = args.output / "reranker" / "prepared"
+    selection = dataset_folder(args) if args.subset is not None else Path(args.dataset_name)
+    directory = root / selection
     if args.limit is not None:
-        image_directory /= f"first_{args.limit}"
+        directory /= f"first_{args.limit}"
     outputs = ("rl", "sft") if args.mode == "both" else () if args.mode == "preview" else (args.mode,)
-    with teacher_client(args) as teacher, exclusive_output(directory / ".prepare.lock"), ExitStack() as stack:
-        streams, info_streams, output_lines, completed = open_outputs(stack, directory, outputs)
+    with teacher_client(args) as teacher, exclusive_output(root / ".prepare.lock"), ExitStack() as stack:
+        streams, info_streams, output_lines, completed = open_outputs(stack, args, directory, outputs)
         counts = build_rows(
-            args, dataset, teacher, queries, texts, selections, image_directory, streams,
+            args, dataset, teacher, queries, texts, selections, directory, streams,
             info_streams=info_streams, output_lines=output_lines, completed=completed,
         )
     print(f"{directory}: {dict(counts)}", flush=True)
@@ -473,49 +476,47 @@ def prepare(args):
 def prepare_combined(args):
     if any(value is not None for value in (args.dataset, args.subset, args.split, args.limit)):
         raise ValueError("Use --dataset-name to apply --dataset, --subset, --split or --limit to a single dataset")
-    args.output = args.output.resolve()
-    directory = args.output / "reranker" / "prepared"
-    directory.mkdir(parents=True, exist_ok=True)
+    root = args.output / "reranker" / "prepared"
     targets = ("rl", "sft") if args.mode in ("preview", "both") else (args.mode,)
     outputs = () if args.mode == "preview" else targets
     key = "written" if outputs else "eligible"
-    with teacher_client(args) as teacher, exclusive_output(directory / ".prepare.lock"):
-        with ExitStack() as stack:
-            streams, info_streams, output_lines, completed = open_outputs(stack, directory, outputs)
-            remaining = {
-                mode: max(0, MIXED_TARGET - output_lines.get(mode, 0))
-                for mode in targets
-            }
-            for name in MIXED_DATASETS:
+    with teacher_client(args) as teacher, exclusive_output(root / ".prepare.lock"), ExitStack() as stack:
+        by_dataset = {name: open_outputs(stack, args, root / name, outputs) for name in MIXED_DATASETS}
+        remaining = {
+            mode: max(0, MIXED_TARGET - sum(counts.get(mode, 0) for _, _, counts, _ in by_dataset.values()))
+            for mode in targets
+        }
+        for name, (streams, info_streams, output_lines, completed) in by_dataset.items():
+            if not any(remaining.values()):
+                break
+            source = copy(args)
+            source.dataset_name = name
+            dataset, queries, texts, training_pages = load_training_data(source)
+            batch_size = TAT_BATCH_SIZE if name == "tat_dqa" else len(queries)
+            for start in range(0, len(queries), batch_size):
                 if not any(remaining.values()):
                     break
-                source = copy(args)
-                source.dataset_name = name
-                dataset, queries, texts, training_pages = load_training_data(source)
-                batch_size = TAT_BATCH_SIZE if name == "tat_dqa" else len(queries)
-                for start in range(0, len(queries), batch_size):
-                    if not any(remaining.values()):
-                        break
-                    batch = queries[start:start + batch_size]
-                    selections = {
-                        query["qid"]: sample_candidates(name, query, training_pages, args.seed)
-                        for query in batch
-                    }
-                    batch_counts = build_rows(
-                        source, dataset, teacher, batch, texts, selections,
-                        directory / name, streams, info_streams=info_streams,
-                        output_lines=output_lines, completed=completed,
-                        remaining=remaining, total_queries=len(queries),
-                    )
-                    for mode in targets:
-                        remaining[mode] -= batch_counts[f"{mode}:{key}"]
-            if outputs and any(remaining.values()):
-                raise ValueError(f"Could not reach {MIXED_TARGET} rows. Remaining rows: {remaining}")
-    print(f"{directory}: {output_lines}", flush=True)
+                batch = queries[start:start + batch_size]
+                selections = {
+                    query["qid"]: sample_candidates(name, query, training_pages, args.seed)
+                    for query in batch
+                }
+                batch_counts = build_rows(
+                    source, dataset, teacher, batch, texts, selections,
+                    root / name, streams, info_streams=info_streams,
+                    output_lines=output_lines, completed=completed,
+                    remaining=remaining, total_queries=len(queries),
+                )
+                for mode in targets:
+                    remaining[mode] -= batch_counts[f"{mode}:{key}"]
+        if outputs and any(remaining.values()):
+            raise ValueError(f"Could not reach {MIXED_TARGET} rows. Remaining rows: {remaining}")
+    for name, (_, _, counts, _) in by_dataset.items():
+        print(f"{root / name}: {counts}", flush=True)
 
 
 def build_parser():
-    cli = parser()
+    cli = parser(custom_output=False)
     cli.set_defaults(dataset_name=None)
     cli.add_argument("--mode", choices=("preview", "sft", "rl", "both"), default="preview")
     cli.add_values(int, "--seed", default=42)

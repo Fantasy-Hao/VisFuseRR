@@ -62,8 +62,7 @@ def summarize(client, binary, *, max_tokens):
             {"type": "image_url", "image_url": {"url": image_url}},
             {"type": "text", "text": SUMMARY_PROMPT},
         ]}],
-        "temperature": 0,
-        "thinking": {"type": "disabled"},
+        "thinking": {"type": "enabled"},
     }
     for multiplier in SUMMARY_BUDGET_MULTIPLIERS:
         budget = max_tokens * multiplier
