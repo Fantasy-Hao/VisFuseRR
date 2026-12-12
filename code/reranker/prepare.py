@@ -30,6 +30,7 @@ MIXED_DATASETS = ("vidore_v3", "docscope", "tat_dqa")
 MIXED_TARGET = 5000
 TAT_BATCH_SIZE = 128
 DEFAULT_WORKERS = 64
+TRAINING_OUTPUT = "/root/autodl-fs/VisFuseRR/output"
 
 
 def flush_jsonl(stream):
@@ -271,7 +272,9 @@ def build_row(query, *, args, client, selections, paths, texts, image_sizes, exp
     row_paths = [paths[uid] for uid in ids]
     page_texts = [texts[uid][:args.max_ocr_chars] for uid in ids]
     messages = swift_messages(query["query"], page_texts)
-    row = {"messages": messages, "images": [path.relative_to(args.output).as_posix() for path in row_paths]}
+    row = {"messages": messages, "images": [
+        f"{TRAINING_OUTPUT}/{path.relative_to(args.output).as_posix()}" for path in row_paths
+    ]}
     if export_rl:
         solution = {"grades": grades,
                     "boxes": {index: [r["bbox"] for r in rs] for index, rs in regions.items()}}
