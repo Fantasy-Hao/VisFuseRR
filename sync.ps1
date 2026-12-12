@@ -1,10 +1,12 @@
 <#
 .SYNOPSIS
-Downloads the research server's results into this checkout.
+Downloads the research server's results or output artifacts into this checkout.
 .EXAMPLE
 .\sync.ps1
 .EXAMPLE
 .\sync.ps1 -Folder results/retriever/docscope/all
+.EXAMPLE
+.\sync.ps1 -Folder output/reranker/prepared
 #>
 [CmdletBinding()]
 param(
@@ -20,23 +22,33 @@ $sshKeyPath = ''
 
 $ErrorActionPreference = 'Stop'
 $remoteResults = '/root/autodl-fs/VisFuseRR/results'
-$localResults = Join-Path $PSScriptRoot 'results'
+$remoteOutput = '/root/autodl-fs/VisFuseRR/output'
 $normalizedFolder = $Folder.Replace('\', '/').TrimEnd('/')
 $segments = $normalizedFolder.Split('/')
 
 foreach ($segment in $segments) {
     if ($segment -notmatch '\A[\p{L}\p{M}\p{N}_. -]+\z' -or $segment.EndsWith('.') -or $segment.EndsWith(' ')) {
-        throw "Specify 'results' or a relative subfolder, for example 'retriever/docscope/all'."
+        throw "Specify 'results', 'output' or a relative subfolder, for example 'retriever/docscope/all'."
     }
 }
 
-if ($normalizedFolder -ceq 'results') {
-    $remoteFolder = $remoteResults
-    $localFolder = $localResults
+$folderRoot = 'results'
+$relativeFolder = $normalizedFolder
+if ($segments[0] -ceq 'output') {
+    $folderRoot = 'output'
+    $relativeFolder = ($segments | Select-Object -Skip 1) -join '/'
+} elseif ($segments[0] -ceq 'results') {
+    $relativeFolder = ($segments | Select-Object -Skip 1) -join '/'
+}
+
+$remoteRoot = if ($folderRoot -ceq 'output') { $remoteOutput } else { $remoteResults }
+$localRoot = Join-Path $PSScriptRoot $folderRoot
+if ([string]::IsNullOrEmpty($relativeFolder)) {
+    $remoteFolder = $remoteRoot
+    $localFolder = $localRoot
 } else {
-    $relativeFolder = $normalizedFolder -creplace '\Aresults/', ''
-    $remoteFolder = "$remoteResults/$relativeFolder"
-    $localFolder = Join-Path $localResults ($relativeFolder.Replace('/', '\'))
+    $remoteFolder = "$remoteRoot/$relativeFolder"
+    $localFolder = Join-Path $localRoot ($relativeFolder.Replace('/', '\'))
 }
 
 $destinationParent = Split-Path -LiteralPath $localFolder

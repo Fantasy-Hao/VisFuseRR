@@ -10,6 +10,7 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path
 from random import Random
+from shutil import copyfileobj
 
 import httpx
 from PIL import Image
@@ -99,10 +100,15 @@ def load_completed(info_path, mode):
 
 def open_outputs(stack, args, directory, modes):
     streams, info_streams, completed, counts = {}, {}, {}, {}
-    index_directory = results_dir(args, directory)
     for mode in modes:
         path = directory / mode / f"{mode}.jsonl"
-        info = index_directory / mode / f"{mode}_info.jsonl"
+        info = directory / mode / f"{mode}_info.jsonl"
+        legacy_info = results_dir(args, directory) / mode / f"{mode}_info.jsonl"
+        if not info.exists() and legacy_info.exists():
+            info.parent.mkdir(parents=True, exist_ok=True)
+            with legacy_info.open("rb") as source, atomic_output(info, mode="wb") as target:
+                copyfileobj(source, target)
+            legacy_info.unlink()
         completed[mode], counts[mode] = load_completed(info, mode)
         actual = jsonl_count(path)
         if actual and not info.exists():
