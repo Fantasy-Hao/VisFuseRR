@@ -9,7 +9,7 @@ from common.pages import open_rgb
 from common.paths import ROOT
 from common.runtime import IMAGE_SIZE, local_device, local_options, run_cli
 
-from .pipeline import infer, rerank_parser, validate_evaluation_dataset
+from .pipeline import infer, rerank_parser
 
 
 # https://github.com/QwenLM/Qwen3-VL-Embedding/blob/main/src/models/qwen3_vl_reranker.py
@@ -125,7 +125,6 @@ def open_ranker(args, output_dir):
 
 
 def run_pointwise(args):
-    validate_evaluation_dataset(args)
     infer(args, partial(open_ranker, args), method="pointwise", model_name=args.reranker_model_name)
 
 

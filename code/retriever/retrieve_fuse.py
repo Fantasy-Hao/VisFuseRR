@@ -1,10 +1,11 @@
-"""Fusion baselines evaluated on the same two-route candidate union as Dense GQR."""
+"""Fusion baselines for the same document-local candidate union as Dense GQR."""
 
 from functools import partial
 
 import numpy as np
 
 from common.paths import retrieval_dir
+from dataset import validate_inference_dataset
 
 from .search import retrieval_parser, run_cli, run_retrieval
 
@@ -72,6 +73,7 @@ def score_pools(pools, _queries, _embeddings, *, methods):
 
 
 def search(args):
+    validate_inference_dataset(args)
     methods = tuple(dict.fromkeys(args.methods))
     dest = retrieval_dir(args) / "retrieval_fusion"
     outputs = {}

@@ -1,4 +1,4 @@
-"""Dense GQR for document-local and ViDoRe corpus-wide page retrieval."""
+"""Dense GQR for document-local page retrieval."""
 
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from common.paths import retrieval_dir
 from common.runtime import positive_int
+from dataset import validate_inference_dataset
 
 from . import DENSE_GQR_DIR
 from .search import retrieval_parser, run_cli, run_retrieval
@@ -76,6 +77,7 @@ def score_pools(pools, queries, embeddings, *, settings):
 
 @torch.inference_mode()
 def search(args):
+    validate_inference_dataset(args)
     torch.set_num_threads(args.threads)
     settings = Settings()
     dest = retrieval_dir(args) / DENSE_GQR_DIR

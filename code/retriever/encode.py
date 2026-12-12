@@ -9,7 +9,7 @@ import numpy as np
 from common.pages import TEXT_STAGES, corpus_pages, load_page_text, open_rgb, ordered_page_images
 from common.paths import DEFAULT_TEXT_MODE, ROOT, query_dataset_folder, text_mode
 from common.runtime import IMAGE_SIZE, local_device, local_options, positive_int, report_progress, run_cli
-from dataset import dataset_from_args, parser
+from dataset import INFERENCE_DATASETS, dataset_from_args, parser, validate_inference_dataset
 
 from .embeddings import archive_path, save_embeddings
 
@@ -173,6 +173,7 @@ def embedding_text(page):
 
 
 def encode(args):
+    validate_inference_dataset(args)
     path = archive_path(args)
     mode = text_mode(args)
     print(f"Loading {query_dataset_folder(args)} queries and page text ({mode})", flush=True)
@@ -218,7 +219,7 @@ def encode(args):
 
 
 def build_parser():
-    cli = parser()
+    cli = parser(dataset_names=INFERENCE_DATASETS, include_limit=False)
     encoder_options(cli)
     cli.add_values(Path, "--embedding-model", "--text-embedding-model", "--prepared", "--ocr-dir", "--embeddings")
     local_options(cli)

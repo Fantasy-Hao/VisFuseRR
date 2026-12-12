@@ -12,7 +12,7 @@ from common.paths import dataset_root
 from common.runtime import loopback_endpoint, positive_int, run_cli
 
 from .checkpoint import Checkpoint
-from .pipeline import infer, rerank_parser, validate_evaluation_dataset
+from .pipeline import infer, rerank_parser
 from . import prompts
 
 
@@ -256,7 +256,6 @@ def open_ranker(args, output_dir):
 def run_listwise(args):
     if args.topk > QwenListwise.MAX_CANDIDATES:
         raise ValueError(f"Local listwise accepts at most {QwenListwise.MAX_CANDIDATES} candidates per query")
-    validate_evaluation_dataset(args)
     infer(
         args, partial(open_ranker, args), method="listwise",
         model_name=args.reranker_model_name, workers=args.workers,

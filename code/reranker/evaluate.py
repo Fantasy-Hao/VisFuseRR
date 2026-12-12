@@ -7,13 +7,12 @@ from common.files import read_jsonl, write_json, write_jsonl
 from common.pages import query_key
 from common.paths import results_dir
 from common.runtime import run_cli
-from dataset import dataset_from_args
+from dataset import GROUP_FIELDS, dataset_from_args, validate_inference_dataset
 
 from .listwise import QwenListwise
 from .metrics import evaluate, evaluate_localization
 from .pipeline import (
     candidate_rankings, rerank_dir, rerank_parser, retrieval_candidates_path, validate_candidate_ids,
-    validate_evaluation_dataset,
 )
 from .pointwise import DEFAULT_RERANKER
 
@@ -82,24 +81,23 @@ def baseline_rankings(args, dataset, queries, rows):
 
 
 def evaluate_saved(args):
-    validate_evaluation_dataset(args)
+    validate_inference_dataset(args)
     is_listwise = args.method == "listwise"
     default_model = QwenListwise.DEFAULT_SERVING_NAME if is_listwise else DEFAULT_RERANKER
     output_dir = rerank_dir(args, args.method, args.reranker_model_name or default_model)
     path = args.scores or output_dir / "rerank_scores.jsonl"
     rows = load_scores(path)
-    if args.limit is not None and args.limit > len(rows):
-        raise ValueError(f"--limit exceeds the {len(rows)} saved inference records in {path}")
-
-    rows = rows[:args.limit]
     dataset = dataset_from_args(args)
-    queries, _ = dataset.load(len(rows), include_layouts=is_listwise)
+    queries, _ = dataset.load(include_layouts=is_listwise)
     if len(queries) != len(rows):
-        raise ValueError(f"Saved query count does not match the selected dataset for {path}")
+        raise ValueError(
+            f"Saved inference has {len(rows)} queries, expected all {len(queries)} queries "
+            f"in the selected evaluation dataset from {path}"
+        )
     before = baseline_rankings(args, dataset, queries, rows)
     for row in rows:
         row["ranking"] = page_order(row, "ranking") if is_listwise else pointwise_ranking(row, before[row["qid"]])
-    metrics = evaluate(queries, before, rows)
+    metrics = evaluate(queries, before, rows, group_name=GROUP_FIELDS[args.dataset_name])
     localization = evaluate_localization(queries, rows) if is_listwise else None
 
     dest = results_dir(args, output_dir)

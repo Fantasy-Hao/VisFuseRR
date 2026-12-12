@@ -10,7 +10,7 @@ from common.files import iter_jsonl, write_jsonl
 from common.pages import group_candidates, ordered_page_images, query_key
 from common.paths import experiment_folder, model_folder, retrieval_dir
 from common.runtime import positive_int, report_progress
-from dataset import dataset_from_args, parser
+from dataset import INFERENCE_DATASETS, dataset_from_args, parser, validate_inference_dataset
 from retriever import CANDIDATES_FILENAME, DENSE_GQR_DIR
 from retriever.encode import encoder_options
 
@@ -18,21 +18,11 @@ from .page_text import combined_text, prepared_text
 
 
 def rerank_parser(*, topk=10):
-    cli = parser()
+    cli = parser(dataset_names=INFERENCE_DATASETS, include_limit=False)
     encoder_options(cli)
     cli.add_values(positive_int, "--topk", default=topk)
     cli.add_values(Path, "--candidates")
     return cli
-
-
-def validate_evaluation_dataset(args):
-    if args.dataset_name == "docscope":
-        args.split = args.split or "test-unseen"
-        if args.split == "test-unseen":
-            return
-    elif args.dataset_name in ("mmdocir", "longdocurl"):
-        return
-    raise ValueError("Reranking evaluation uses DocScope test-unseen, MMDocIR Eval or LongDocURL")
 
 
 def validate_candidate_ids(dataset, query, ids):
@@ -70,6 +60,8 @@ def candidate_rankings(dataset, queries, path, topk):
         ids = [entry.get("page_uid") if isinstance(entry, dict) else None for entry in entries[:topk]]
         validate_candidate_ids(dataset, query, ids)
         rankings[qid] = ids
+    if candidates.keys() != {query["qid"] for query in queries}:
+        raise ValueError(f"Retrieval candidates do not match the full selected dataset in {path}")
     return rankings
 
 
@@ -138,6 +130,7 @@ def collect_results(rows, checkpoint, label, count, rankings):
 
 
 def infer(args, open_ranker, *, method, model_name, workers=1):
+    validate_inference_dataset(args)
     path = retrieval_candidates_path(args)
     is_listwise = method == "listwise"
     output_dir = rerank_dir(args, method, model_name)

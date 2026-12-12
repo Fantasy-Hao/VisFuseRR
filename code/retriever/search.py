@@ -11,7 +11,7 @@ from common.files import atomic_output, write_json, write_json_line
 from common.pages import group_candidates, text_sources
 from common.paths import query_dataset_folder, results_dir, text_mode
 from common.runtime import positive_int, report_progress
-from dataset import dataset_from_args, parser
+from dataset import GROUP_FIELDS, INFERENCE_DATASETS, dataset_from_args, parser
 
 from . import CANDIDATES_FILENAME
 from .embeddings import archive_path, load_embeddings
@@ -86,7 +86,7 @@ def score_queries(dataset, queries, embeddings):
                 yield query, page_ids, raw_text, raw_image
 
 
-def candidate_record(pool, scores, order, *, page_metadata=None):
+def candidate_record(pool, scores, order):
     candidates = []
     for position, index in enumerate(order, 1):
         uid = int(pool.page_ids[index])
@@ -97,8 +97,6 @@ def candidate_record(pool, scores, order, *, page_metadata=None):
             "text_score": float(pool.text_scores[index]),
             "image_score": float(pool.image_scores[index]),
         }
-        if page_metadata is not None:
-            item.update(page_metadata(uid))
         candidates.append(item)
     return {
         **{key: value for key, value in pool.query.items() if not key.startswith("gt_")},
@@ -121,8 +119,6 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
     """Share candidate generation and output across scoring methods."""
     validate_depths(args)
     dataset, queries, embeddings = load_search_inputs(args)
-    vidore = args.dataset_name == "vidore_v3"
-    page_metadata = dataset.page_metadata if vidore else None
     pools = (
         (candidate_pool(query, ids, text, image, args.text_topk, args.image_topk), text, image)
         for query, ids, text, image in score_queries(dataset, queries, embeddings)
@@ -135,7 +131,8 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
     report_progress(label, 0, len(queries), every=100)
     metadata = {
         "dataset": query_dataset_folder(args).as_posix(),
-        "search_scope": "benchmark_corpus" if vidore or args.dataset_name == "tat_dqa" else "document",
+        "search_scope": "document",
+        "group_by": GROUP_FIELDS[args.dataset_name],
         "candidate_pool": {
             "method": "union",
             "image_topk": args.image_topk,
@@ -166,7 +163,7 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
                     raise ValueError(f"Duplicate ranking for query {qid}")
                 order = rank(scores, pool.page_ids, args.topk)
                 rankings[method][qid] = pool.page_ids[order].tolist()
-                record = candidate_record(pool, scores, order, page_metadata=page_metadata)
+                record = candidate_record(pool, scores, order)
                 write_json_line(streams[method], record)
             report_progress(label, completed, len(queries), every=100)
 
@@ -175,7 +172,9 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
         for method, (dest, extra) in outputs.items():
             path = results_dir(args, dest) / metrics_filename
             judged = [query for query in queries if query["gt_pages"]]
-            scores = evaluate(judged, rankings[method]) if judged else {"n": 0}
+            scores = evaluate(
+                judged, rankings[method], group_name=GROUP_FIELDS[args.dataset_name],
+            ) if judged else {"n": 0}
             if len(judged) != len(queries):
                 scores["unjudged_queries"] = len(queries) - len(judged)
             metrics[method] = path, {**metadata, **extra, **scores}
@@ -186,7 +185,7 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
 
 
 def retrieval_parser():
-    cli = parser()
+    cli = parser(dataset_names=INFERENCE_DATASETS, include_limit=False)
     encoder_options(cli)
     cli.add_values(Path, "--embeddings")
     cli.add_argument("--allow-moved-archive", action="store_true")

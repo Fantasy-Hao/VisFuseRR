@@ -21,12 +21,16 @@ Usage: bash run.sh COMMAND [OPTIONS]
 Use bash run.sh COMMAND --help for stage options. See OUTPUT_STRUCTURE.md for artifact paths.
 
 Dataset options:
+  Retrieval and reranking inference use the full evaluation sets below.
   --dataset-name mmdocir
   --dataset-name docscope
   --dataset-name longdocurl
-  --dataset-name vidore_v3 --subset finance_en
+  DocScope inference always uses test-unseen (656 answerable queries).
+  MMDocIR uses all 1,658 Eval queries; LongDocURL uses all 2,323 queries with evidence pages.
+  --dataset-name tat_dqa and --dataset-name vidore_v3 apply only to reranker training data.
 
-Run prepare --stage summary and prepare --stage ocr with the same dataset options.
+Run prepare --stage summary and prepare --stage ocr for the page text needed by each task.
+Use --dataset-name vidore_v3 --subset finance_en with prepare-reranker for ViDoRe training data.
 Use the same encoder selection for encode, retrieve, retrieve-fusion and reranking.
 Use --text-mode vlm, ocr or vlm+ocr to select the page text (default: vlm+ocr).
 The visual encoder comes first.
@@ -38,6 +42,7 @@ The visual encoder comes first.
 
 Examples:
   bash run.sh prepare --dataset-name docscope --stage summary
+  bash run.sh encode --dataset-name docscope --split test-unseen
   bash run.sh retrieve-fusion --dataset-name mmdocir --methods rrf softmax
   bash run.sh serve /path/to/checkpoint
   bash run.sh rerank listwise --dataset-name mmdocir

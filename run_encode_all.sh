@@ -7,7 +7,7 @@ export PYTHONUNBUFFERED=1
 
 usage() {
   printf '%s\n' 'Usage: bash run_encode_all.sh [--dry-run|--force]' \
-    'Runs all eight vlm+ocr encoding jobs serially on one visible CUDA device.' \
+    'Runs all six vlm+ocr inference encoding jobs serially on one visible CUDA device.' \
     'Set ENCODE_LOG_DIR to change the log directory.'
 }
 
@@ -39,8 +39,6 @@ jobs=(
   'docscope jina-embeddings-v4 16 32'
   'longdocurl Qwen3-VL-Embedding-8B 32 64'
   'longdocurl jina-embeddings-v4 16 32'
-  'vidore_v3 Qwen3-VL-Embedding-8B 32 64'
-  'vidore_v3 jina-embeddings-v4 16 32'
 )
 
 failed=()
@@ -58,11 +56,8 @@ for job in "${jobs[@]}"; do
   )
   case "$dataset" in
     docscope)
-      args+=(--split all)
-      selection=docscope/all
-      ;;
-    vidore_v3)
-      selection=vidore_v3/all/original_language
+      args+=(--split test-unseen)
+      selection=docscope/test-unseen
       ;;
   esac
 
@@ -98,4 +93,4 @@ if (( ${#failed[@]} > 0 )); then
   printf '  %s\n' "${failed[@]}" >&2
   exit 1
 fi
-printf 'All eight full encoding jobs completed. Logs are in %s.\n' "$log_dir"
+printf 'All six full encoding jobs completed. Logs are in %s.\n' "$log_dir"

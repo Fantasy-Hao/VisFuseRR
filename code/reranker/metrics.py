@@ -6,7 +6,7 @@ from common.pages import is_normalized_box
 from retriever.metrics import evaluate as evaluate_ranking
 
 
-def evaluate(queries, before, results):
+def evaluate(queries, before, results, *, group_name="domain"):
     after = {row["qid"]: row["ranking"] for row in results}
     if len(after) != len(results) or after.keys() != before.keys():
         raise ValueError("Rerank results must contain one row per query")
@@ -16,8 +16,9 @@ def evaluate(queries, before, results):
             raise ValueError(f"Reranking changed the candidate set for query {qid}")
     fallback = sum("api_error" in row for row in results)
     return {
-        "before": evaluate_ranking(queries, before),
-        "after": evaluate_ranking(queries, after),
+        "before": evaluate_ranking(queries, before, group_name=group_name),
+        "after": evaluate_ranking(queries, after, group_name=group_name),
+        "group_by": group_name,
         "run": {
             "total_queries": len(results),
             "reranked_queries": len(results) - fallback,
