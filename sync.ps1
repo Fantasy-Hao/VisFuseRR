@@ -17,7 +17,7 @@ param(
 
 $sshUser = 'root'
 $sshHostName = 'connect.westd.seetacloud.com'
-$sshPort = 37936
+$sshPort = 52610
 $sshKeyPath = ''
 
 $ErrorActionPreference = 'Stop'
