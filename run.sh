@@ -11,7 +11,8 @@ Usage: bash run.sh COMMAND [OPTIONS]
   prepare-reranker    Build or preview SFT/RL rows in per-dataset folders
   encode              Encode queries, images and page text into an NPZ archive
   retrieve            Search with Dense GQR (aliases: retrieve-dense-gqr, retrieve-gqr)
-  retrieve-fusion     Search with the fusion baselines
+  retrieve-fusion     Search with equal-weight fusion and single-modality baselines
+  grid-search         Tune Dense GQR on the selected test set (default: Recall@10)
   pointwise           Save scores from a local pointwise reranker
   serve               Start the local listwise service
   listwise            Save listwise rankings and evidence boxes
@@ -31,7 +32,7 @@ Dataset options:
 
 Run prepare --stage summary and prepare --stage ocr for the page text needed by each task.
 Use --dataset-name vidore_v3 --subset finance_en with prepare-reranker for ViDoRe training data.
-Use the same encoder selection for encode, retrieve, retrieve-fusion and reranking.
+Use the same encoder selection for encode, retrieval, grid search and reranking.
 Use --text-mode vlm, ocr or vlm+ocr to select the page text (default: vlm+ocr).
 The visual encoder comes first.
 
@@ -43,7 +44,8 @@ The visual encoder comes first.
 Examples:
   bash run.sh prepare --dataset-name docscope --stage summary
   bash run.sh encode --dataset-name docscope --split test-unseen
-  bash run.sh retrieve-fusion --dataset-name mmdocir --methods rrf softmax
+  bash run.sh retrieve-fusion --dataset-name mmdocir
+  bash run.sh grid-search --dataset-name mmdocir --metric recall10
   bash run.sh serve /path/to/checkpoint
   bash run.sh rerank listwise --dataset-name mmdocir
 HELP
@@ -104,6 +106,7 @@ case "$command" in
   encode) run_module retriever.encode "$@" ;;
   retrieve|retrieve-dense-gqr|retrieve-gqr) run_module retriever.retrieve_gqr "$@" ;;
   retrieve-fusion) run_module retriever.retrieve_fuse "$@" ;;
+  grid-search) run_module retriever.grid_search "$@" ;;
   serve-ocr) serve_ocr "$@" ;;
   pointwise) run_module reranker.pointwise "$@" ;;
   serve) serve_listwise "$@" ;;

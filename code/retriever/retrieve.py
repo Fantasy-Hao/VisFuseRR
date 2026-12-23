@@ -22,11 +22,15 @@ QUERY_BATCH_SIZE = 64
 
 
 @dataclass(frozen=True)
-class CandidatePool:
+class PageScores:
     query: dict
     page_ids: np.ndarray
     text_scores: np.ndarray
     image_scores: np.ndarray
+
+
+@dataclass(frozen=True)
+class CandidatePool(PageScores):
     indices: np.ndarray  # Positions in the full search scope.
     text_positions: np.ndarray
     image_positions: np.ndarray
@@ -115,21 +119,15 @@ def load_search_inputs(args):
     return dataset, queries, embeddings
 
 
-def run_retrieval(args, score_pools, outputs, metrics_filename):
-    """Share candidate generation and output across scoring methods."""
-    validate_depths(args)
-    dataset, queries, embeddings = load_search_inputs(args)
-    pools = (
-        (candidate_pool(query, ids, text, image, args.text_topk, args.image_topk), text, image)
-        for query, ids, text, image in score_queries(dataset, queries, embeddings)
-    )
-    rankings = {method: {} for method in outputs}
-    expected_qids = {query["qid"] for query in queries}
-    total_pool_size = 0
-    label = "Retrieving queries"
+def candidate_pools(args, dataset, queries, embeddings):
+    for query, ids, text, image in score_queries(dataset, queries, embeddings):
+        pool = candidate_pool(query, ids, text, image, args.text_topk, args.image_topk)
+        yield pool, PageScores(query, ids, text, image)
+
+
+def retrieval_metadata(args):
     mode = text_mode(args)
-    report_progress(label, 0, len(queries), every=100)
-    metadata = {
+    return {
         "dataset": query_dataset_folder(args).as_posix(),
         "search_scope": "document",
         "group_by": GROUP_FIELDS[args.dataset_name],
@@ -144,40 +142,61 @@ def run_retrieval(args, score_pools, outputs, metrics_filename):
         "text_mode": mode,
         "text_sources": text_sources(mode),
     }
+
+
+def run_retrieval(args, score_pools, outputs, metrics_filename, *, inputs=None, pools=None):
+    """Share candidate generation and output across scoring methods."""
+    validate_depths(args)
+    dataset, queries, embeddings = inputs or load_search_inputs(args)
+    if pools is None:
+        pools = candidate_pools(args, dataset, queries, embeddings)
+    rankings = {method: {} for method in outputs}
+    expected_qids = {query["qid"] for query in queries}
+    pool_sizes = dict.fromkeys(outputs, 0)
+    label = "Retrieving queries"
+    report_progress(label, 0, len(queries), every=100)
+    metadata = retrieval_metadata(args)
+    judged = [query for query in queries if query["gt_pages"]]
     with ExitStack() as stack:
         streams = {
             method: stack.enter_context(atomic_output(dest / CANDIDATES_FILENAME, encoding="utf-8"))
             for method, (dest, _) in outputs.items()
         }
-        for completed, (pool, scores_by_method) in enumerate(score_pools(pools, queries, embeddings), 1):
-            qid = pool.query["qid"]
+        for completed, scores_by_method in enumerate(score_pools(pools, queries, embeddings), 1):
+            if not scores_by_method:
+                raise ValueError("No scores returned for a query")
+            qid = next(iter(scores_by_method.values()))[0].query["qid"]
             if qid not in expected_qids:
                 raise ValueError(f"Unexpected ranking for query {qid}")
             if scores_by_method.keys() != streams.keys():
                 raise ValueError(f"Missing or unexpected scoring methods for query {qid}")
-            total_pool_size += len(pool.page_ids)
-            for method, scores in scores_by_method.items():
-                if scores.shape != pool.page_ids.shape or not np.isfinite(scores).all():
+            for method, (pages, scores) in scores_by_method.items():
+                if pages.query["qid"] != qid or scores.shape != pages.page_ids.shape or not np.isfinite(scores).all():
                     raise ValueError(f"{method} returned invalid candidate scores for query {qid}")
                 if qid in rankings[method]:
                     raise ValueError(f"Duplicate ranking for query {qid}")
-                order = rank(scores, pool.page_ids, args.topk)
-                rankings[method][qid] = pool.page_ids[order].tolist()
-                record = candidate_record(pool, scores, order)
+                pool_sizes[method] += len(pages.page_ids)
+                order = rank(scores, pages.page_ids, args.topk)
+                rankings[method][qid] = pages.page_ids[order].tolist()
+                record = candidate_record(pages, scores, order)
                 write_json_line(streams[method], record)
             report_progress(label, completed, len(queries), every=100)
 
-        metadata["candidate_pool"]["mean_size"] = total_pool_size / len(queries)
         metrics = {}
         for method, (dest, extra) in outputs.items():
+            if rankings[method].keys() != expected_qids:
+                raise ValueError(f"{method} did not return a ranking for every query")
             path = results_dir(args, dest) / metrics_filename
-            judged = [query for query in queries if query["gt_pages"]]
             scores = evaluate(
                 judged, rankings[method], group_name=GROUP_FIELDS[args.dataset_name],
             ) if judged else {"n": 0}
             if len(judged) != len(queries):
                 scores["unjudged_queries"] = len(queries) - len(judged)
-            metrics[method] = path, {**metadata, **extra, **scores}
+            pool = extra.get("candidate_pool", metadata["candidate_pool"])
+            metrics[method] = path, {
+                **metadata, **extra, **scores,
+                "candidate_pool": {**pool, "mean_size": pool_sizes[method] / len(queries)},
+            }
 
     for method, (path, report) in metrics.items():
         write_json(path, report)
