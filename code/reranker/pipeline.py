@@ -11,7 +11,7 @@ from common.pages import group_candidates, ordered_page_images, query_key
 from common.paths import experiment_folder, model_folder, retrieval_dir
 from common.runtime import positive_int, report_progress
 from dataset import INFERENCE_DATASETS, dataset_from_args, parser, validate_inference_dataset
-from retriever import CANDIDATES_FILENAME, DENSE_GQR_DIR
+from retriever import CANDIDATES_FILENAME, DENSE_GQR_DIR, FUSION_DIR, SRGN_GQR_DIR
 from retriever.encode import encoder_options
 
 from .page_text import combined_text, prepared_text
@@ -32,36 +32,36 @@ def validate_candidate_ids(dataset, query, ids):
         or any(type(uid) is not int or uid not in allowed for uid in ids)
         or len(set(ids)) != len(ids)
     ):
-        raise ValueError(f"Invalid candidate pages for query {query['qid']}")
+        raise ValueError
 
 
 def candidate_rankings(dataset, queries, path, topk):
     if not path.is_file():
         raise FileNotFoundError(f"Missing retrieval candidates at {path}. Run bash run.sh retrieve first.")
     candidates = {}
-    for position, row in enumerate(iter_jsonl(path), 1):
+    for row in iter_jsonl(path):
         if not isinstance(row, dict) or type(row.get("qid")) is not int:
-            raise ValueError(f"Expected an integer qid on candidate record {position} in {path}")
+            raise ValueError
         qid = row["qid"]
         if qid in candidates:
-            raise ValueError(f"Duplicate query identifier {qid} in {path}")
+            raise ValueError
         candidates[qid] = row
     rankings = {}
     for query in queries:
         qid = query["qid"]
         row = candidates.get(qid)
         if row is None or any(row.get(key) != query[key] for key in ("query", "cand_span")):
-            raise ValueError(f"Retrieval candidates do not match query {qid}. Run retrieval first.")
+            raise ValueError
         if any(key in row and row[key] != query.get(key) for key in ("source_qid", "doc_id")):
-            raise ValueError(f"Retrieval candidates belong to a different document or query: {qid}")
+            raise ValueError
         entries = row.get("candidates")
         if not isinstance(entries, list):
-            raise ValueError(f"Expected a candidates array for query {qid} in {path}")
+            raise ValueError
         ids = [entry.get("page_uid") if isinstance(entry, dict) else None for entry in entries[:topk]]
         validate_candidate_ids(dataset, query, ids)
         rankings[qid] = ids
     if candidates.keys() != {query["qid"] for query in queries}:
-        raise ValueError(f"Retrieval candidates do not match the full selected dataset in {path}")
+        raise ValueError
     return rankings
 
 
@@ -73,9 +73,10 @@ def retrieval_candidates_path(args):
     if args.candidates is not None:
         return args.candidates
     root = retrieval_dir(args)
-    current = root / DENSE_GQR_DIR / CANDIDATES_FILENAME
-    legacy = root / "retrieval" / CANDIDATES_FILENAME
-    return legacy if not current.is_file() and legacy.is_file() else current
+    srgn = root / SRGN_GQR_DIR / CANDIDATES_FILENAME
+    standalone = root / DENSE_GQR_DIR / CANDIDATES_FILENAME
+    fusion = root / FUSION_DIR / "gqr" / CANDIDATES_FILENAME
+    return next((path for path in (srgn, standalone, fusion) if path.is_file()), srgn)
 
 
 def rerank_document_inputs(dataset, queries, rankings):
@@ -86,7 +87,7 @@ def rerank_document_inputs(dataset, queries, rankings):
             selected = {uid for query in group for uid in rankings[query["qid"]]}
             by_id = dict(islice(images, len(selected)))
             if by_id.keys() != selected:
-                raise ValueError(f"Candidate images do not match the pages in span {group[0]['cand_span']}")
+                raise ValueError
             for query in group:
                 yield query, [by_id[uid] for uid in rankings[query["qid"]]]
         # Complete the stream so zip also checks for surplus images.
@@ -137,7 +138,7 @@ def infer(args, open_ranker, *, method, model_name, workers=1):
     dataset = dataset_from_args(args)
     queries, texts = dataset.load(args.limit, include_ocr=is_listwise)
     if not queries:
-        raise ValueError("No queries selected for reranking")
+        raise ValueError
     print(f"Loading retrieval candidates from {path}", flush=True)
     before = candidate_rankings(dataset, queries, path, args.topk)
     text_tables = prepared_text(args, dataset, {uid for ids in before.values() for uid in ids}) if is_listwise else None

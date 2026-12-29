@@ -9,11 +9,11 @@ from retriever.metrics import evaluate as evaluate_ranking
 def evaluate(queries, before, results, *, group_name="domain"):
     after = {row["qid"]: row["ranking"] for row in results}
     if len(after) != len(results) or after.keys() != before.keys():
-        raise ValueError("Rerank results must contain one row per query")
+        raise ValueError
     for qid, ranking in after.items():
         baseline = before[qid]
         if len(ranking) != len(baseline) or set(ranking) != set(baseline):
-            raise ValueError(f"Reranking changed the candidate set for query {qid}")
+            raise ValueError
     fallback = sum("api_error" in row for row in results)
     return {
         "before": evaluate_ranking(queries, before, group_name=group_name),
@@ -48,17 +48,17 @@ def best_overlap(predicted, ground_truth):
 def evidence_by_page(result, ranking):
     rows = result.get("evidence", [])
     if not isinstance(rows, list):
-        raise ValueError(f"Expected an evidence array for query {result['qid']}")
+        raise ValueError
     predictions = {}
     for row in rows:
         uid = row.get("page_uid") if isinstance(row, dict) else None
         if type(uid) is not int:
-            raise ValueError(f"Invalid evidence page ID for query {result['qid']}")
+            raise ValueError
         if uid not in ranking:
             continue
         boxes = row.get("evidence_boxes")
         if uid in predictions or not isinstance(boxes, list) or not all(map(is_normalized_box, boxes)):
-            raise ValueError(f"Invalid evidence boxes for query {result['qid']}, page {uid}")
+            raise ValueError
         predictions[uid] = boxes
     return predictions
 

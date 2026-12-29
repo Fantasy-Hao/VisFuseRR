@@ -4,7 +4,7 @@ Downloads the research server's results or output artifacts into this checkout.
 .EXAMPLE
 .\sync.ps1
 .EXAMPLE
-.\sync.ps1 -Folder results/retriever/docscope/all
+.\sync.ps1 -Folder results/retriever/docscope/test-unseen
 .EXAMPLE
 .\sync.ps1 -Folder output/reranker/prepared
 #>
@@ -28,7 +28,7 @@ $segments = $normalizedFolder.Split('/')
 
 foreach ($segment in $segments) {
     if ($segment -notmatch '\A[\p{L}\p{M}\p{N}_. -]+\z' -or $segment.EndsWith('.') -or $segment.EndsWith(' ')) {
-        throw "Specify 'results', 'output' or a relative subfolder, for example 'retriever/docscope/all'."
+        throw "Specify 'results', 'output' or a relative subfolder, for example 'retriever/docscope/test-unseen'."
     }
 }
 

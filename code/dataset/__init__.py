@@ -41,13 +41,13 @@ def parser(*, custom_output=True, dataset_names=None, include_limit=True):
 
 def validate_inference_dataset(args):
     if args.dataset_name not in INFERENCE_DATASETS:
-        raise ValueError("Retrieval and reranking inference support only MMDocIR, DocScope and LongDocURL")
+        raise ValueError
     if getattr(args, "limit", None) is not None:
-        raise ValueError("Retrieval and reranking inference require the full selected evaluation dataset")
+        raise ValueError
     if args.dataset_name == "docscope":
         args.split = args.split or "test-unseen"
         if args.split != "test-unseen":
-            raise ValueError("Retrieval and reranking inference use only the full DocScope test-unseen split")
+            raise ValueError
 
 
 def dataset_from_args(args):
@@ -55,9 +55,9 @@ def dataset_from_args(args):
     subset = getattr(args, "subset", None)
     name = args.dataset_name
     if name != "docscope" and args.split is not None:
-        raise ValueError("--split applies to DocScope")
+        raise ValueError
     if name != "vidore_v3" and subset is not None:
-        raise ValueError("--subset applies to ViDoRe V3")
+        raise ValueError
     adapter = DATASETS[name]
     if name == "vidore_v3":
         return adapter(root, subset=subset)

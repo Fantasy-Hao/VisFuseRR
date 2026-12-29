@@ -15,18 +15,18 @@ def read_record(path):
     except FileNotFoundError:
         return {}
     if not isinstance(record, dict):
-        raise ValueError(f"Expected a JSON object in {path}")
+        raise ValueError
     return record
 
 
 def iter_jsonl(path):
     with path.open(encoding="utf-8-sig") as stream:
-        for number, line in enumerate(stream, 1):
+        for line in stream:
             if line.strip():
                 try:
                     yield json.loads(line)
                 except json.JSONDecodeError as error:
-                    raise ValueError(f"Invalid JSON at {path}:{number}: {error.msg}") from error
+                    raise ValueError from error
 
 
 def read_jsonl(path):
@@ -42,36 +42,27 @@ def read_page_records(directory, *, recover=False, wanted=None):
     seen = set()
     mode = "r+b" if recover else "rb"
     with path.open(mode) as stream:
-        number = 0
         while True:
             position = stream.tell()
             line = stream.readline()
             if not line:
                 break
-            number += 1
             try:
                 record = json.loads(line.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError) as error:
                 if not line.endswith(b"\n"):
                     if not recover:
-                        raise ValueError(f"Incomplete final record in {path}:{number}") from error
+                        raise ValueError from error
                     stream.truncate(position)
                     stream.flush()
                     os.fsync(stream.fileno())
-                    print(f"Discarded incomplete final record in {path}", flush=True)
                     break
-                raise ValueError(f"Invalid page record at {path}:{number}: {error}") from error
-            try:
-                if not isinstance(record, dict):
-                    raise ValueError("Expected a JSON object")
-                uid = record["page_uid"]
-                page_text = record["text"]
-                if type(uid) is not int or uid < 0 or not isinstance(page_text, str):
-                    raise ValueError("Expected a nonnegative page_uid and text")
-                if uid in seen:
-                    raise ValueError(f"Duplicate page_uid {uid}")
-            except (KeyError, TypeError, ValueError) as error:
-                raise ValueError(f"Invalid page record at {path}:{number}: {error}") from error
+                raise ValueError from error
+            if not isinstance(record, dict):
+                raise ValueError
+            uid, page_text = record.get("page_uid"), record.get("text")
+            if type(uid) is not int or uid < 0 or not isinstance(page_text, str) or uid in seen:
+                raise ValueError
             seen.add(uid)
             if wanted is None or uid in wanted:
                 records[uid] = {"page_uid": uid, "text": page_text}

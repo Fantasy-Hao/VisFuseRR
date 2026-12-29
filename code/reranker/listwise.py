@@ -255,7 +255,7 @@ def open_ranker(args, output_dir):
 
 def run_listwise(args):
     if args.topk > QwenListwise.MAX_CANDIDATES:
-        raise ValueError(f"Local listwise accepts at most {QwenListwise.MAX_CANDIDATES} candidates per query")
+        raise ValueError
     infer(
         args, partial(open_ranker, args), method="listwise",
         model_name=args.reranker_model_name, workers=args.workers,

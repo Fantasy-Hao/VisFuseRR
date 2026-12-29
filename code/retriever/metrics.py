@@ -10,9 +10,9 @@ KS = (1, 3, 5, 10)
 def query_metrics(ranking, relevant_pages, ks=KS):
     relevant = set(relevant_pages)
     if not relevant:
-        raise ValueError("A query must have at least one ground-truth page")
+        raise ValueError
     if len(set(ranking)) != len(ranking):
-        raise ValueError("Duplicate page identifiers in a ranking")
+        raise ValueError
 
     metrics = {}
     for k in ks:
@@ -42,12 +42,12 @@ def evaluate(queries, rankings, ks=KS, *, group_name="domain"):
     for query in queries:
         qid, group = query["qid"], query["group"]
         if qid not in rankings:
-            raise ValueError(f"No ranking for query {qid}")
+            raise ValueError
         metrics = query_metrics(rankings[qid], query["gt_pages"], ks)
         rows.append({"qid": qid, "group": group, **metrics})
         groups[group].append(metrics)
     if not rows:
-        raise ValueError("No evaluation queries")
+        raise ValueError
     keys = [key for key in rows[0] if "@" in key]
 
     def averages(items):

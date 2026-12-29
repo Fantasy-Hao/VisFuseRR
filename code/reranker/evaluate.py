@@ -22,33 +22,33 @@ def load_scores(path):
         raise FileNotFoundError(f"Missing reranker inference at {path}. Run pointwise or listwise inference first.")
     rows = read_jsonl(path)
     if not rows:
-        raise ValueError(f"No inference records in {path}")
+        raise ValueError
     for qid, row in enumerate(rows):
         if not isinstance(row, dict) or type(row.get("qid")) is not int or row["qid"] != qid:
-            raise ValueError(f"Expected one record per query in qid order, missing or invalid qid {qid} in {path}")
+            raise ValueError
     return rows
 
 
 def page_order(row, field):
     pages = row.get(field)
     if not isinstance(pages, list) or not pages or any(type(uid) is not int for uid in pages):
-        raise ValueError(f"Expected a nonempty {field} list of page IDs for query {row['qid']}")
+        raise ValueError
     return pages
 
 
 def pointwise_ranking(row, baseline):
     entries = row.get("scores")
     if not isinstance(entries, list):
-        raise ValueError(f"Expected pointwise scores for query {row['qid']}")
+        raise ValueError
     scores = {}
     for entry in entries:
         uid = entry.get("page_uid") if isinstance(entry, dict) else None
         score = entry.get("score") if isinstance(entry, dict) else None
         if type(uid) is not int or type(score) not in (int, float) or not math.isfinite(score) or uid in scores:
-            raise ValueError(f"Invalid pointwise score for query {row['qid']}")
+            raise ValueError
         scores[uid] = score
     if scores.keys() != set(baseline):
-        raise ValueError(f"Pointwise scores do not match the retrieval candidates for query {row['qid']}")
+        raise ValueError
     return sorted(baseline, key=scores.__getitem__, reverse=True)
 
 
@@ -58,10 +58,10 @@ def baseline_rankings(args, dataset, queries, rows):
         for query, row in zip(queries, rows, strict=True):
             qid = row["qid"]
             if row.get("query_key") != query_key(query):
-                raise ValueError(f"Saved inference does not match query {qid} in the selected dataset")
+                raise ValueError
             baseline = page_order(row, "retrieval_ranking")
             if args.topk is not None and len(baseline) > args.topk:
-                raise ValueError(f"Saved retrieval ranking exceeds --topk for query {qid}")
+                raise ValueError
             validate_candidate_ids(dataset, query, baseline)
             before[qid] = baseline
         return before
@@ -74,7 +74,7 @@ def baseline_rankings(args, dataset, queries, rows):
         # Legacy Pointwise files may only contain scores.
         topk = max(len(row["scores"]) if isinstance(row.get("scores"), list) else 0 for row in rows)
         if topk == 0:
-            raise ValueError("No pointwise page scores in the saved inference")
+            raise ValueError
     path = retrieval_candidates_path(args)
     print(f"Loading original retrieval candidates from {path} for legacy inference", flush=True)
     return candidate_rankings(dataset, queries, path, topk)
@@ -90,10 +90,7 @@ def evaluate_saved(args):
     dataset = dataset_from_args(args)
     queries, _ = dataset.load(include_layouts=is_listwise)
     if len(queries) != len(rows):
-        raise ValueError(
-            f"Saved inference has {len(rows)} queries, expected all {len(queries)} queries "
-            f"in the selected evaluation dataset from {path}"
-        )
+        raise ValueError
     before = baseline_rankings(args, dataset, queries, rows)
     for row in rows:
         row["ranking"] = page_order(row, "ranking") if is_listwise else pointwise_ranking(row, before[row["qid"]])

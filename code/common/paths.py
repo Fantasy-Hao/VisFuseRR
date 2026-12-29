@@ -98,6 +98,6 @@ def dataset_folder(args):
     if args.dataset_name == "vidore_v3":
         subset = getattr(args, "subset", None)
         if subset and (not subset.isascii() or not subset.replace("_", "").isalnum()):
-            raise ValueError("ViDoRe subset must use letters, digits or underscores")
+            raise ValueError
         return folder / (subset.removeprefix("vidore_v3_") if subset else "all")
     return folder

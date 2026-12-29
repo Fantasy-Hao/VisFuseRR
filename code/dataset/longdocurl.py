@@ -11,7 +11,6 @@ import pymupdf
 
 from common.files import atomic_output, iter_jsonl
 from common.pages import candidate_span, normalize_box, pdf_text, render_pages, selected_pdf_pages
-from common.runtime import report_progress
 
 ANNOTATIONS = ("LongDocURL_public_with_subtask_category.jsonl", "LongDocURL_public.jsonl")
 BOX = re.compile(r"<box>\s*([^<>]*?)\s*</box>", re.IGNORECASE)
@@ -41,17 +40,17 @@ class LongDocURL:
             doc_id = item["doc_no"]
             total = item["total_pages"]
             if re.fullmatch(r"[0-9]{7}", doc_id) is None or type(total) is not int or total < 1:
-                raise ValueError(f"Invalid LongDocURL document metadata: {doc_id}")
+                raise ValueError
             if doc_id not in documents:
                 documents[doc_id] = next_uid, next_uid + total
                 next_uid += total
             start, end = documents[doc_id]
             if end - start != total:
-                raise ValueError(f"Inconsistent LongDocURL page count: {doc_id}")
+                raise ValueError
 
             pages = item["evidence_pages"]
             if any(type(page) is not int or not 1 <= page <= total for page in pages):
-                raise ValueError(f"Invalid LongDocURL evidence pages for {item['question_id']}")
+                raise ValueError
             query = {
                 "qid": len(queries), "source_qid": item["question_id"], "doc_id": doc_id,
                 "query": item["question"], "group": item["task_tag"], "cand_span": [start, end - 1],
@@ -67,18 +66,14 @@ class LongDocURL:
                 break
 
         if not queries:
-            raise ValueError("No LongDocURL queries with annotated evidence pages")
+            raise ValueError
         texts = None
         if include_ocr:
             texts = {}
             self.prepare_pdfs(documents)
-            label = "Reading LongDocURL PDF text"
-            count = len(documents)
-            report_progress(label, 0, count, every=10)
-            for completed, (doc_id, (start, end)) in enumerate(documents.items(), 1):
+            for doc_id, (start, end) in documents.items():
                 with self.open_pdf(doc_id, end - start) as document:
                     texts.update(pdf_text(document, start))
-                report_progress(label, completed, count, every=10)
         self.documents = documents
         return queries, texts
 
@@ -110,18 +105,8 @@ class LongDocURL:
         """Extract requested PDFs that are missing from the local directory."""
         pending = {f"{doc_id}.pdf" for doc_id in doc_ids if not (self.pdf_dir / f"{doc_id}.pdf").is_file()}
         if pending and self.archive.is_file():
-            count = len(pending)
-            label = f"Extracting LongDocURL PDFs from {self.archive.name}"
-            report_progress(label, 0, count, every=10)
-            mib = 1024**2
-            next_report = 256 * mib
-            archive_size = self.archive.stat().st_size
             with self.archive.open("rb") as stream, tarfile.open(fileobj=stream, mode="r|gz") as archive:
                 for member in archive:
-                    scanned = stream.tell()
-                    if scanned >= next_report:
-                        print(f"Scanned LongDocURL archive: {scanned // mib}/{archive_size // mib} MiB", flush=True)
-                        next_report = scanned + 256 * mib
                     name = PurePosixPath(member.name).name
                     if not member.isfile() or name not in pending:
                         continue
@@ -129,7 +114,6 @@ class LongDocURL:
                     with archive.extractfile(member) as source, atomic_output(self.pdf_dir / name, "wb") as output:
                         copyfileobj(source, output)
                     pending.remove(name)
-                    report_progress(label, count - len(pending), count, every=10)
                     if not pending:
                         break
         if pending:
@@ -139,7 +123,7 @@ class LongDocURL:
     def open_pdf(self, doc_id, expected_pages):
         with pymupdf.open(self.pdf_dir / f"{doc_id}.pdf") as document:
             if len(document) != expected_pages:
-                raise ValueError(f"LongDocURL PDF page count does not match annotations: {doc_id}")
+                raise ValueError
             yield document
 
     def images(self, ids):

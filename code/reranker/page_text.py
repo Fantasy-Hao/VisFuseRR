@@ -10,18 +10,12 @@ from dataset import dataset_from_args
 
 def full_page_ids(args, dataset, wanted):
     """Map split-local IDs to the IDs used in the full prepared corpus."""
+    if args.dataset_name == "docscope":
+        return dataset.full_page_ids(wanted)
     full_args = copy(args)
-    full_args.split = "all" if args.dataset_name == "docscope" else None
     full_args.subset = None
     full = dataset_from_args(full_args)
     full.load()
-    if args.dataset_name == "docscope":
-        return {
-            uid: full.documents[doc_id][0] + uid - start
-            for doc_id, (start, end) in dataset.documents.items()
-            if doc_id in full.documents
-            for uid in wanted.intersection(range(start, end))
-        }
     by_source = {(page["corpus"], page["corpus_id"]): uid for uid, page in full.pages.items()}
     mapped = {}
     for uid in wanted:

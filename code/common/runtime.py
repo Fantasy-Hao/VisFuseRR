@@ -46,7 +46,10 @@ def run_cli(cli, run):
     try:
         run(args)
     except (OSError, ValueError, RuntimeError, ImportError, httpx.HTTPError) as error:
-        cli.error(str(error))
+        message = str(error)
+        if not message:
+            cli.exit(2)
+        cli.error(message)
 
 
 def positive_int(value):
@@ -82,7 +85,7 @@ def loopback_endpoint(value, *, allow_localhost=False, require_port=True):
         or url.username is not None or url.query or url.fragment
         or url.path.rstrip("/") != "/v1" or port == 0 or (require_port and port is None)
     ):
-        raise ValueError("Expected a loopback OpenAI endpoint such as http://127.0.0.1:8000/v1")
+        raise ValueError
     return value.rstrip("/")
 
 

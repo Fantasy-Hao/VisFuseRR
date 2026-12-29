@@ -113,7 +113,7 @@ def ordered_page_images(dataset, page_ids):
     with closing(dataset.images(page_ids)) as source:
         for expected, (actual, binary) in zip(page_ids, source, strict=True):
             if actual != expected:
-                raise ValueError(f"Expected image for page {expected}, received page {actual}")
+                raise ValueError
             yield expected, binary
 
 
@@ -132,28 +132,42 @@ def text_sources(mode):
     return [STAGE_MODELS[stage] for stage in TEXT_STAGES[mode]]
 
 
-def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE):
+def load_page_text(args, page_ids, *, mode=DEFAULT_TEXT_MODE, full_page_ids=None):
     """Load the requested text sources by page ID. Unselected sources are None."""
     selection = dataset_folder(args)
     page_ids = tuple(page_ids)
     wanted = set(page_ids)
     stages = {}
+    all_ids = None
     for stage in TEXT_STAGES[mode]:
         target = getattr(args, "ocr_dir", None) if stage == "ocr" else None
+        custom = target is not None or getattr(args, "prepared", None) is not None
         target = target or prepared_stage_dir(args, stage, selection=selection)
+        cache_selection = selection
+        ids = None
+        if full_page_ids is not None and not custom and not (target / "records.jsonl").is_file():
+            full_selection = selection.with_name("all")
+            full_target = prepared_stage_dir(args, stage, selection=full_selection)
+            if (full_target / "records.jsonl").is_file():
+                if all_ids is None:
+                    all_ids = full_page_ids(page_ids)
+                target, cache_selection, ids = full_target, full_selection, all_ids
         settings = read_record(target / "settings.json")
         if settings.get("model") != STAGE_MODELS[stage]:
-            raise ValueError(f"Missing {stage} preparation in {target}. Run bash run.sh prepare --stage {stage}.")
-        if not matches_prepared_selection(settings.get("dataset"), selection):
-            raise ValueError(f"Prepared text in {target} belongs to a different dataset selection")
-        stages[stage] = target, read_page_records(target, wanted=wanted)
+            raise ValueError
+        if not matches_prepared_selection(settings.get("dataset"), cache_selection):
+            raise ValueError
+        records = read_page_records(target, wanted=wanted if ids is None else set(ids.values()))
+        if ids is not None:
+            records = {uid: records[full_uid] for uid, full_uid in ids.items() if full_uid in records}
+        stages[stage] = target, records
     pages = {}
     for uid in page_ids:
         texts = {}
         for stage, (target, records) in stages.items():
             record = records.get(uid)
             if record is None or (stage == "summary" and not record["text"].strip()):
-                raise ValueError(f"Page {uid} has incomplete preparation in {target}")
+                raise ValueError
             texts[stage] = record["text"]
         pages[uid] = PageText(texts.get("summary"), texts.get("ocr"))
     return pages

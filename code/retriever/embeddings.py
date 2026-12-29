@@ -38,7 +38,7 @@ def archive_path(args, *, for_read=False):
             if legacy.is_file():
                 path = legacy
     if path.is_dir() or path.suffix.lower() != ".npz":
-        raise ValueError("Pass an embedding .npz file to --embeddings.")
+        raise ValueError
     return path
 
 
@@ -63,20 +63,20 @@ def save_embeddings(args, queries, page_ids, *, visual_queries, text_queries, te
 def load_embeddings(args, queries, *, allow_moved_archive=False):
     path = archive_path(args, for_read=True)
     if not path.is_file():
-        raise FileNotFoundError(f"Missing {path}. Run bash run.sh encode to build the archive.")
+        raise FileNotFoundError(path)
     archive = np.load(path, allow_pickle=False)
     if isinstance(archive, np.ndarray):
-        raise ValueError(f"Expected an NPZ archive at {path}")
+        raise ValueError
     with archive as saved:
-        if missing := REQUIRED_FIELDS.difference(saved.files):
-            raise ValueError(f"Missing fields in {path}: {', '.join(sorted(missing))}. Re-run encode.")
+        if not REQUIRED_FIELDS.issubset(saved.files):
+            raise ValueError
         selection = saved["selection"].tolist()
-        mode = text_mode(args)
-        if saved["text_sources"].tolist() != text_sources(mode):
-            raise ValueError(f"Text sources in {path} do not match --text-mode {mode}. Re-run encode.")
         text_model = args.text_embedding_model_name or args.embedding_model_name
-        if saved["text_model"].tolist() != text_model:
-            raise ValueError(f"Text encoder does not match at {path}")
+        if (
+            saved["text_sources"].tolist() != text_sources(text_mode(args))
+            or saved["text_model"].tolist() != text_model
+        ):
+            raise ValueError
         expected = archive_selection(args)
         if selection != expected:
             same_dataset_and_model = (
@@ -84,8 +84,7 @@ def load_embeddings(args, queries, *, allow_moved_archive=False):
                 and selection[0] == expected[0] and selection[2] == expected[2]
             )
             if not (allow_moved_archive and same_dataset_and_model):
-                raise ValueError(f"Run bash run.sh encode for the selected dataset and model to rebuild {path}")
-            print(f"Using embedding archive from a different dataset path: {selection[1]}", flush=True)
+                raise ValueError
         query_ids, page_ids = saved["query_ids"], saved["page_ids"]
         visual_queries, text_queries = saved["queries"], saved["text_queries"]
         texts, images = saved["texts"], saved["images"]
@@ -97,18 +96,18 @@ def load_embeddings(args, queries, *, allow_moved_archive=False):
             or len(query_ids) != len(visual_queries) or len(query_ids) != len(text_queries)
             or len(page_ids) != len(texts) or len(page_ids) != len(images)
         ):
-            raise ValueError(f"Invalid embedding archive dimensions or page/query IDs: {path}")
+            raise ValueError
         qids = query_ids.tolist()
         page_index = {uid: index for index, uid in enumerate(page_ids.tolist())}
         if len(set(qids)) != len(qids) or len(page_index) != len(page_ids):
-            raise ValueError(f"Duplicate IDs in embedding archive: {path}")
+            raise ValueError
         query_keys = saved["query_keys"]
         if query_keys.shape != query_ids.shape:
-            raise ValueError(f"Invalid query metadata in embedding archive: {path}")
+            raise ValueError
         keys = dict(zip(qids, query_keys.tolist(), strict=True))
         for query in queries:
             if keys.get(query["qid"]) != query_key(query):
-                raise ValueError(f"Query {query['qid']} is missing or changed. Rebuild {path} with encode.")
+                raise ValueError
     return Embeddings(
         visual_queries=dict(zip(qids, visual_queries, strict=True)),
         text_queries=dict(zip(qids, text_queries, strict=True)),

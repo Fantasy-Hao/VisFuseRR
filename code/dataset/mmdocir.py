@@ -31,19 +31,19 @@ class MMDocIR:
             if start < 0 or end < start or len(rows) != end - start + 1 or any(
                 row["doc_name"] not in (name, name.removesuffix(".pdf")) for row in rows
             ):
-                raise ValueError(f"Invalid document row span: {name}")
+                raise ValueError
             local_to_global = {int(row["passage_id"]): uid for uid, row in enumerate(rows, start)}
             if len(local_to_global) != len(rows):
-                raise ValueError(f"Duplicate local page numbers: {name}")
+                raise ValueError
             if layouts is not None:
                 layout_boxes = self.document_layouts(doc, layouts)
             for item in doc["questions"]:
                 try:
                     gt = sorted({local_to_global[int(page)] for page in item["page_id"]})
                 except KeyError as error:
-                    raise ValueError(f"Unknown annotated page {error.args[0]} in {name}") from error
+                    raise ValueError from error
                 if not gt:
-                    raise ValueError(f"Query has no ground-truth page: {name}")
+                    raise ValueError
                 content_type = item.get("type")
                 if isinstance(content_type, list):
                     content_type = next(iter(content_type), None)
@@ -64,11 +64,11 @@ class MMDocIR:
         start, end = doc["layout_indices"]
         name = doc["doc_name"]
         if not 0 <= start <= end < len(layouts):
-            raise ValueError(f"Invalid document layout span: {name}")
+            raise ValueError
         boxes = {}
         for row in layouts.slice(start, end - start + 1).to_pylist():
             if row["doc_name"] not in (name, name.removesuffix(".pdf")):
-                raise ValueError(f"Invalid document layout span: {name}")
+                raise ValueError
             if row["bbox"] and row["page_size"]:
                 boxes[row["page_id"], tuple(row["bbox"])] = row["page_size"]
         return boxes
@@ -101,7 +101,7 @@ class MMDocIR:
                 for uid in sorted(pending.intersection(range(offset, end))):
                     binary = batch.column(0)[uid - offset].as_py()
                     if not binary:
-                        raise ValueError(f"Missing image data for MMDocIR page {uid}")
+                        raise ValueError
                     yield uid, binary
                     pending.remove(uid)
                 if not pending:

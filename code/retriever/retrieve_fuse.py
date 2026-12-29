@@ -1,20 +1,22 @@
-"""Equal-weight fusion and single-modality baselines for document-local retrieval."""
+"""Baseline retrieval methods for document-local page search."""
 
 from functools import partial
 
 import numpy as np
 
 from common.paths import retrieval_dir
+from common.runtime import run_cli
 from dataset import validate_inference_dataset
 
-from .retrieve import retrieval_parser, run_cli, run_retrieval
-
+from . import FUSION_DIR
+from .retrieve import candidate_pool, retrieval_parser, run_retrieval
 
 MODALITY_WEIGHT = 0.5
 RRF_CONSTANT = 60
 FUSION_METHODS = ("average-ranking", "rrf", "min-max", "softmax", "sigmoid-zscore")
 SINGLE_METHODS = {"visual-only": "image", "text-only": "text"}
-METHODS = (*FUSION_METHODS, *SINGLE_METHODS)
+GQR_BASELINE = "gqr"
+METHODS = (*FUSION_METHODS, *SINGLE_METHODS, GQR_BASELINE)
 
 
 def sigmoid_zscore(scores):
@@ -70,36 +72,64 @@ def aggregate_scores(pool, full_text_scores, full_image_scores, methods=FUSION_M
     return scores
 
 
-def score_pools(pools, _queries, _embeddings, *, methods):
-    for pool, full in pools:
-        scores = {
-            method: (pool, values)
-            for method, values in aggregate_scores(pool, full.text_scores, full.image_scores, methods).items()
-        }
-        for method, modality in SINGLE_METHODS.items():
-            if method in methods:
-                scores[method] = (full, full.image_scores if modality == "image" else full.text_scores)
-        yield scores
+def fusion_scores(pool, full, methods):
+    scores = {
+        method: (pool, values)
+        for method, values in aggregate_scores(pool, full.text_scores, full.image_scores, methods).items()
+    }
+    for method, modality in SINGLE_METHODS.items():
+        if method in methods:
+            scores[method] = (full, full.image_scores if modality == "image" else full.text_scores)
+    return scores
+
+
+def score_pools(pools, queries, embeddings, *, methods):
+    if GQR_BASELINE not in methods:
+        for pool, full in pools:
+            yield fusion_scores(pool, full, methods)
+        return
+
+    from .retrieve_gqr import TOPK, score_candidates
+
+    by_qid = {pool.query["qid"]: (pool, full) for pool, full in pools}
+    full_scores = (by_qid[query["qid"]][1] for query in queries)
+    gqr_pools = (
+        candidate_pool(full, text_topk=TOPK, image_topk=TOPK)
+        for full in full_scores
+    )
+    for gqr_pool, scores in score_candidates(gqr_pools, embeddings):
+        pool, full = by_qid[gqr_pool.query["qid"]]
+        yield {**fusion_scores(pool, full, methods), GQR_BASELINE: (gqr_pool, scores)}
 
 
 def search(args):
     validate_inference_dataset(args)
     methods = tuple(dict.fromkeys(args.methods))
-    dest = retrieval_dir(args) / "retrieval_fusion"
+    if GQR_BASELINE in methods:
+        import torch
+
+        from .retrieve_gqr import metadata as gqr_metadata
+
+        torch.set_num_threads(args.threads)
+    dest = retrieval_dir(args) / FUSION_DIR
     outputs = {}
     for method in methods:
         if method in SINGLE_METHODS:
-            modality = SINGLE_METHODS[method]
-            outputs[method] = (
-                dest / method,
-                {"method": method, "settings": {"modality": modality}, "candidate_pool": {"method": "full-document"}},
-            )
-            continue
-        settings = {"image_weight": MODALITY_WEIGHT, "text_weight": MODALITY_WEIGHT}
-        if method == "rrf":
-            settings["rank_constant"] = RRF_CONSTANT
-        outputs[method] = (dest / method, {"method": method, "settings": settings})
-    run_retrieval(args, partial(score_pools, methods=methods), outputs, "metrics_fusion.json")
+            metadata = {
+                "method": method,
+                "settings": {"modality": SINGLE_METHODS[method]},
+                "candidate_pool": {"method": "full-document"},
+            }
+        elif method == GQR_BASELINE:
+            metadata = gqr_metadata()
+        else:
+            settings = {"image_weight": MODALITY_WEIGHT, "text_weight": MODALITY_WEIGHT}
+            if method == "rrf":
+                settings["rank_constant"] = RRF_CONSTANT
+            metadata = {"method": method, "settings": settings}
+        outputs[method] = dest / method, metadata
+    scorer = partial(score_pools, methods=methods)
+    run_retrieval(args, scorer, outputs, "metrics_fusion.json")
 
 
 def build_parser():

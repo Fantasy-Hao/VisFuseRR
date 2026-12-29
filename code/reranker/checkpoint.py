@@ -18,30 +18,28 @@ class Checkpoint:
     def load(self):
         stream = self.stream
         stream.seek(0)
-        for number, line in enumerate(stream, 1):
+        for line in stream:
             if not line.endswith(b"\n"):
                 stream.truncate(stream.tell() - len(line))
                 self.needs_sync = True
                 self.flush()
-                print(f"Discarded an incomplete final record in {stream.name}", flush=True)
                 break
             try:
                 row = json.loads(line)
-                if not isinstance(row, dict):
-                    raise ValueError("Expected a JSON object")
-                if row.get("settings") != self.settings:
-                    continue
-                qid = row["qid"]
-                pages = row["candidate_page_uids"]
-                if (
-                    type(qid) is not int or qid < 0
-                    or not isinstance(pages, list) or not pages
-                    or any(type(uid) is not int or uid < 0 for uid in pages)
-                    or not isinstance(row.get("ranking"), list)
-                ):
-                    raise ValueError("Expected a query ID, candidate page IDs and ranking")
-            except (KeyError, TypeError, ValueError) as error:
-                raise ValueError(f"Invalid checkpoint record {number} in {stream.name}") from error
+            except ValueError as error:
+                raise ValueError from error
+            if not isinstance(row, dict):
+                raise ValueError
+            if row.get("settings") != self.settings:
+                continue
+            qid, pages = row.get("qid"), row.get("candidate_page_uids")
+            if (
+                type(qid) is not int or qid < 0
+                or not isinstance(pages, list) or not pages
+                or any(type(uid) is not int or uid < 0 for uid in pages)
+                or not isinstance(row.get("ranking"), list)
+            ):
+                raise ValueError
             if "api_error" not in row:
                 del row["qid"], row["candidate_page_uids"], row["settings"]
                 self.results[qid, tuple(pages)] = row

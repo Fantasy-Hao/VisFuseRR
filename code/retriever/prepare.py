@@ -14,7 +14,7 @@ import httpx
 from common.files import append_jsonl, exclusive_output, read_page_records, read_record, write_json
 from common.pages import STAGE_MODELS, SUMMARY_MODEL, corpus_pages, jpeg_data_url, ordered_page_images
 from common.paths import ROOT, dataset_folder, matches_prepared_selection, prepared_dir
-from common.runtime import load_env_file, positive_int, report_progress, run_cli
+from common.runtime import load_env_file, positive_int, run_cli
 from dataset import dataset_from_args, parser
 
 AUTODL_SUMMARY_URL = "https://www.autodl.art/api/v1"
@@ -74,8 +74,6 @@ def summarize(client, binary, *, max_tokens):
             return content.strip()
         if finish_reason not in ("stop", "length"):
             break
-        if multiplier != SUMMARY_BUDGET_MULTIPLIERS[-1]:
-            print(f"Incomplete summary at {budget} tokens ({finish_reason}). Increasing the budget.", flush=True)
     raise IncompleteSummaryError(
         f"{SUMMARY_MODEL} returned no complete summary (finish reason: {finish_reason}, token budget: {budget})"
     )
@@ -91,8 +89,6 @@ def post_json(client, endpoint, payload):
             status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
             if delay is None or (status is not None and status not in RETRYABLE_STATUS):
                 raise
-            reason = f"HTTP {status}" if status else type(error).__name__
-            print(f"{endpoint} failed ({reason}). Retrying in {delay}s.", flush=True)
             sleep(delay)
 
 
@@ -114,18 +110,18 @@ def recognize(client, binary):
                 return text.strip()
     except (KeyError, TypeError):
         pass
-    raise ValueError("PaddleOCR did not return Markdown for exactly one page")
+    raise ValueError
 
 
 def ocr_endpoint(value):
     if not value:
-        raise ValueError("Set --ocr-url or PADDLEOCR_URL to the PaddleOCR server base URL")
+        raise ValueError
     url = urlsplit(value)
     if (
         url.scheme not in ("http", "https") or not url.hostname or url.username
         or url.query or url.fragment or url.path.rstrip("/").endswith("/layout-parsing")
     ):
-        raise ValueError("--ocr-url must be the HTTP(S) base URL of the PaddleOCR page parsing server")
+        raise ValueError
     return value.rstrip("/") + "/"
 
 
@@ -133,7 +129,7 @@ def make_client(args, stage):
     if stage == "summary":
         key = os.environ.get("AUTODL_API_KEY", "").strip()
         if not key:
-            raise ValueError("Set AUTODL_API_KEY before generating AutoDL summaries")
+            raise ValueError
         base_url, headers = AUTODL_SUMMARY_URL + "/", {"Authorization": f"Bearer {key}"}
         generate = partial(summarize, max_tokens=args.summary_max_tokens)
     else:
@@ -150,31 +146,28 @@ def prepare_stage(args, dataset, ids, directory, stage):
     path = target / "records.jsonl"
     settings_path = target / "settings.json"
     workers = args.summary_workers if stage == "summary" else args.ocr_workers
-    reused = generated = consecutive_failures = 0
+    consecutive_failures = 0
     failed = []
     pending = {}
     write_failed = False
 
     def collect(futures):
-        nonlocal generated, consecutive_failures, write_failed
+        nonlocal consecutive_failures, write_failed
         for future in futures:
             uid = pending.pop(future)
             try:
                 text = future.result()
             except Exception as error:
-                failed.append(uid)
+                failed.append(f"Page {uid}: {error}")
                 if not isinstance(error, IncompleteSummaryError):
                     consecutive_failures += 1
-                print(f"{stage} failed at page {uid}: {error}", flush=True)
             else:
                 try:
                     append_jsonl(path, {"page_uid": uid, "text": text})
                 except BaseException:
                     write_failed = True
                     raise
-                generated += 1
                 consecutive_failures = 0
-            report_progress(stage, reused + generated + len(failed), len(ids), every=25)
 
     with exclusive_output(target / ".prepare.lock"):
         saved = read_record(settings_path)
@@ -182,20 +175,19 @@ def prepare_stage(args, dataset, ids, directory, stage):
             not matches_prepared_selection(saved.get("dataset"), selection)
             or saved.get("model") != settings["model"]
         ):
-            raise ValueError(f"{target} uses different preparation settings. Use a different --prepared directory.")
+            raise ValueError
         if not path.exists() and any(p.stem.isdigit() for p in target.glob("*.json")):
-            raise ValueError(f"Convert the per-page JSON cache in {target} to records.jsonl before preparing pages.")
+            raise ValueError
         records = read_page_records(target, recover=True)
         if records and not saved:
-            raise ValueError(f"Missing preparation settings in {target}")
+            raise ValueError
         missing = []
         for uid in ids:
-            if uid not in records:
+            record = records.get(uid)
+            if record is None:
                 missing.append(uid)
-                continue
-            if stage == "summary" and not records[uid]["text"].strip():
-                raise ValueError(f"Empty cached summary for page {uid} in {target}")
-            reused += 1
+            elif stage == "summary" and not record["text"].strip():
+                raise ValueError
         if saved != settings:
             write_json(settings_path, settings)
         client = None
@@ -223,23 +215,22 @@ def prepare_stage(args, dataset, ids, directory, stage):
                         pool.shutdown(wait=True, cancel_futures=True)
                     if client is not None:
                         client.close()
-    print(f"{stage}: {reused} cached, {generated} generated", flush=True)
     if failed:
-        raise RuntimeError(f"{stage}: {len(failed)} failed pages. Re-run to continue: {failed}")
+        details = "\n".join(failed)
+        raise RuntimeError(f"{stage}: {len(failed)} failed pages\n{details}")
 
 
 def prepare(args):
     dataset = dataset_from_args(args)
     queries, _ = dataset.load(args.limit)
     if not queries:
-        raise ValueError("No queries selected for preparation")
+        raise ValueError
     ids = corpus_pages(args, dataset, queries)
     directory = prepared_dir(args)
     if args.stage in ("summary", "both"):
         prepare_stage(args, dataset, ids, directory, "summary")
     if args.stage in ("ocr", "both"):
         prepare_stage(args, dataset, ids, directory, "ocr")
-    print(f"Prepared page cache: {directory}", flush=True)
 
 
 def build_parser():

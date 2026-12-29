@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 
 from common.pages import TEXT_STAGES, corpus_pages, load_page_text, open_rgb, ordered_page_images
-from common.paths import DEFAULT_TEXT_MODE, ROOT, query_dataset_folder, text_mode
-from common.runtime import IMAGE_SIZE, local_device, local_options, positive_int, report_progress, run_cli
+from common.paths import DEFAULT_TEXT_MODE, ROOT, text_mode
+from common.runtime import IMAGE_SIZE, local_device, local_options, positive_int, run_cli
 from dataset import INFERENCE_DATASETS, dataset_from_args, parser, validate_inference_dataset
 
 from .embeddings import archive_path, save_embeddings
@@ -35,7 +35,7 @@ class Qwen3VLEmbedding:
             dtype=dtype, attn_implementation="sdpa", output_loading_info=True,
         )
         if info["missing_keys"]:
-            raise ValueError(f"Incomplete embedding checkpoint: {info['missing_keys'][:5]}")
+            raise ValueError
         self.model = model.to(self.device).eval()
 
     def conversations(self, items):
@@ -117,15 +117,13 @@ def encoder_options(cli):
     cli.add_argument("--text-mode", choices=TEXT_STAGES, default=DEFAULT_TEXT_MODE)
 
 
-def encode_items(model, items, batch_size, role, label, count, *, reduce_on_oom=False):
+def encode_items(model, items, batch_size, role, count, *, reduce_on_oom=False):
     from torch.cuda import OutOfMemoryError, empty_cache
 
     items = iter(items)
     encoded = None
     processed = 0
-    progress_interval = batch_size * 10
     pending = []
-    report_progress(label, 0, count, every=progress_interval)
     while pending or (pending := list(islice(items, batch_size))):
         batch = pending[:batch_size]
         try:
@@ -138,23 +136,21 @@ def encode_items(model, items, batch_size, role, label, count, *, reduce_on_oom=
                 vectors.ndim != 2 or vectors.shape[0] != len(batch)
                 or not np.isfinite(vectors).all() or not vectors.any(axis=1).all()
             ):
-                raise ValueError(f"{label}: model returned invalid embeddings")
+                raise ValueError
             if encoded is None:
                 encoded = np.empty((count, vectors.shape[1]), dtype=np.float32)
             end = processed + len(batch)
             if end > count or vectors.shape[1] != encoded.shape[1]:
-                raise ValueError(f"{label}: unexpected embedding count or dimension")
+                raise ValueError
             encoded[processed:end] = vectors
             processed = end
             del pending[:len(batch)]
             del batch
-            report_progress(label, processed, count, every=progress_interval)
             continue
-        batch_size = max(1, len(batch) // 2)
+        batch_size = len(batch) // 2
         empty_cache()
-        print(f"{label}: CUDA OOM, retrying with batch size {batch_size}", flush=True)
     if encoded is None or processed != count:
-        raise ValueError(f"{label}: expected {count} embeddings, got {processed}")
+        raise ValueError
     return encoded
 
 
@@ -174,14 +170,14 @@ def embedding_text(page):
 
 def encode(args):
     validate_inference_dataset(args)
-    path = archive_path(args)
+    archive_path(args)
     mode = text_mode(args)
-    print(f"Loading {query_dataset_folder(args)} queries and page text ({mode})", flush=True)
     dataset = dataset_from_args(args)
     queries, _ = dataset.load(args.limit)
     if not queries:
-        raise ValueError("No queries selected for encoding")
-    pages = load_page_text(args, corpus_pages(args, dataset, queries), mode=mode)
+        raise ValueError
+    full_page_ids = dataset.full_page_ids if args.dataset_name == "docscope" else None
+    pages = load_page_text(args, corpus_pages(args, dataset, queries), mode=mode, full_page_ids=full_page_ids)
     visual_name = args.embedding_model_name
     text_name = args.text_embedding_model_name or visual_name
     visual_path = args.embedding_model or ROOT / "model" / visual_name
@@ -189,33 +185,30 @@ def encode(args):
     text_batch_size = args.text_batch_size or args.batch_size
     image_batch_size = args.image_batch_size or args.batch_size
 
-    def encode_queries(model, label):
+    def encode_queries(model):
         inputs = ({"type": "text", "text": query["query"] or "NULL"} for query in queries)
-        return encode_items(model, inputs, text_batch_size, "query", label, len(queries),
+        return encode_items(model, inputs, text_batch_size, "query", len(queries),
                             reduce_on_oom=args.reduce_batch_on_oom)
 
-    print(f"Loading visual encoder {visual_name}", flush=True)
     embedder = EMBEDDERS[visual_name](visual_path, args.device)
-    visual_queries = encode_queries(embedder, "Visual queries")
+    visual_queries = encode_queries(embedder)
     with closing(image_inputs(dataset, pages)) as images:
-        image_vectors = encode_items(embedder, images, image_batch_size, "image", "Page images", len(pages),
+        image_vectors = encode_items(embedder, images, image_batch_size, "image", len(pages),
                                      reduce_on_oom=args.reduce_batch_on_oom)
     if text_name != visual_name or text_path.resolve() != visual_path.resolve():
         del embedder
-        print(f"Loading text encoder {text_name}", flush=True)
         embedder = EMBEDDERS[text_name](text_path, args.device)
-    text_queries = encode_queries(embedder, "Text queries")
+    text_queries = encode_queries(embedder)
     text_inputs = ({"type": "text", "text": embedding_text(page)} for page in pages.values())
-    text_vectors = encode_items(embedder, text_inputs, text_batch_size, "passage", "Page text", len(pages),
+    text_vectors = encode_items(embedder, text_inputs, text_batch_size, "passage", len(pages),
                                 reduce_on_oom=args.reduce_batch_on_oom)
     if visual_queries.shape[1] != image_vectors.shape[1] or text_queries.shape[1] != text_vectors.shape[1]:
-        raise ValueError("Query and page dimensions disagree within a retrieval modality")
+        raise ValueError
 
     save_embeddings(
         args, queries, list(pages), visual_queries=visual_queries, text_queries=text_queries,
         texts=text_vectors, images=image_vectors,
     )
-    print(f"Saved embeddings to {path}", flush=True)
 
 
 def build_parser():

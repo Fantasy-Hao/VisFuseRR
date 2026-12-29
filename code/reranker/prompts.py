@@ -145,7 +145,7 @@ MODALITY_TOKEN = re.compile(r"<(image|video|audio)>")
 def unique_object(pairs):
     value = dict(pairs)
     if len(value) != len(pairs):
-        raise ValueError("Duplicate JSON object key")
+        raise ValueError
     return value
 
 
@@ -158,37 +158,37 @@ def parse_boxed(completion, fields, decoder=STRICT_DECODER):
     for field in fields:
         token = re.match(r"\\boxed\{[ \t]*" + re.escape(field) + r"[ \t]*\}[ \t]*\r?\n[ \t\r\n]*", remaining)
         if token is None:
-            raise ValueError(f"Missing boxed {field} section")
+            raise ValueError
         payload = remaining[token.end():]
         value, end = decoder.raw_decode(payload)
         remaining = payload[end:].lstrip()
         sections[field] = value
     if remaining:
-        raise ValueError("Unexpected content after boxed sections")
+        raise ValueError
     return sections
 
 
 def tagged_value(content, tag):
     start = f"<{tag}>"
     if not content.startswith(start):
-        raise ValueError(f"Missing {tag} section")
+        raise ValueError
     payload = content[len(start):].lstrip()
     value, end = STRICT_DECODER.raw_decode(payload)
     closing = f"</{tag}>"
     remaining = payload[end:].lstrip()
     if not remaining.startswith(closing):
-        raise ValueError(f"Missing closing {tag} tag")
+        raise ValueError
     return value, remaining[len(closing):].lstrip()
 
 
 def parse_think_answer(completion, *, with_ranking=True, allow_legacy=False):
     text = completion.strip()
     if not text.startswith("<think>"):
-        raise ValueError("Missing think section")
+        raise ValueError
     # A JSON string can itself mention a tag. Only standalone closing tags delimit the think block.
     boundary = re.search(r"(?m)^[ \t]*</think>[ \t]*\r?$", text)
     if boundary is None:
-        raise ValueError("Missing closing think tag")
+        raise ValueError
     body = parse_boxed(text[len("<think>"):boundary.start()], THINK_HEADINGS.values())
     final, tail = tagged_value(text[boundary.end():].lstrip(), "answer")
     keys = {"answer", "evidence_pages"}
@@ -197,7 +197,7 @@ def parse_think_answer(completion, *, with_ranking=True, allow_legacy=False):
     if tail or not isinstance(final, dict) or (
         final.keys() != keys and not (allow_legacy and final.keys() == keys - {"evidence_pages"})
     ):
-        raise ValueError("Invalid final answer object")
+        raise ValueError
     return {**{field: body[heading] for field, heading in THINK_HEADINGS.items()}, **final}
 
 
@@ -214,17 +214,17 @@ def parse_sections(completion, *, allow_legacy=False):
     decoder = json.JSONDecoder()
     for tag in tags:
         if not remaining.startswith(f"<{tag}>"):
-            raise ValueError(f"Missing {tag} section")
+            raise ValueError
         payload = remaining[len(tag) + 2:].lstrip()
         value, end = decoder.raw_decode(payload)
         closing = f"</{tag}>"
         tail = payload[end:].lstrip()
         if not tail.startswith(closing):
-            raise ValueError(f"Missing closing tag for {tag}")
+            raise ValueError
         remaining = tail[len(closing):].lstrip()
         sections[tag] = value
     if remaining:
-        raise ValueError("Unexpected content after ranking")
+        raise ValueError
     return sections
 
 
@@ -269,38 +269,38 @@ def validate_student_output(sections, count, *, legacy=False, require_analysis=T
     evidence, ranking = sections["evidence"], sections["ranking"]
     if (not isinstance(ranking, list) or len(ranking) != count
             or any(type(candidate) is not int for candidate in ranking) or set(ranking) != expected):
-        raise ValueError("Ranking must contain every candidate ID once")
+        raise ValueError
     if not isinstance(evidence, list):
-        raise ValueError("Evidence must be a JSON array")
+        raise ValueError
 
     boxes_by_id = {}
     for row in evidence:
         candidate = row.get("id") if isinstance(row, dict) else None
         if type(candidate) is not int or candidate not in expected or candidate in boxes_by_id:
-            raise ValueError("Invalid or duplicate evidence candidate ID")
+            raise ValueError
         if not legacy and row.keys() != {"id", "evidence_boxes", "relevance", "reason"}:
-            raise ValueError("Invalid evidence row fields")
+            raise ValueError
         boxes, relevance, reason = row.get("evidence_boxes"), row.get("relevance"), row.get("reason")
         if (not isinstance(boxes, list) or not boxes or not all(map(is_normalized_box, boxes))
                 or len({tuple(box) for box in boxes}) != len(boxes)
                 or type(relevance) is not int or relevance not in (1, 2)
                 or not isinstance(reason, str) or not reason.strip()):
-            raise ValueError("Invalid boxes, relevance or reason")
+            raise ValueError
         boxes_by_id[candidate] = boxes
 
     if not legacy:
         pages = sections.get("evidence_pages")
         if (not isinstance(pages, list) or any(type(candidate) is not int for candidate in pages)
                 or pages != list(boxes_by_id)):
-            raise ValueError("Final evidence_pages must match the localization IDs")
+            raise ValueError
     if require_analysis:
         analysis, answer = sections.get("analysis"), sections.get("answer")
         if not isinstance(analysis, str) or not analysis.strip():
-            raise ValueError("Missing question analysis")
+            raise ValueError
         if list(boxes_by_id) != sorted(boxes_by_id):
-            raise ValueError("Evidence rows must be in ascending ID order")
+            raise ValueError
         if not valid_reasoning(sections.get("reasoning"), "evidence_ids", boxes_by_id, strict=not legacy):
-            raise ValueError("Invalid reasoning or evidence references")
+            raise ValueError
         if answer is not None and (not boxes_by_id or not answer_spans(answer)):
-            raise ValueError("Non-null answers require valid answer spans and evidence")
+            raise ValueError
     return boxes_by_id

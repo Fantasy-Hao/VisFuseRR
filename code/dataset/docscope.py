@@ -8,7 +8,6 @@ import pymupdf
 
 from common.pages import RENDER_DPI, candidate_span, normalize_box, pdf_text, render_pages, selected_pdf_pages
 from common.paths import DEFAULT_DOCSCOPE_SPLIT
-from common.runtime import report_progress
 
 SPLITS = ("dev", "test", "test-unseen", "all")
 
@@ -17,6 +16,7 @@ class DocScope:
     candidate_ids = staticmethod(candidate_span)
 
     def __init__(self, root, *, split=DEFAULT_DOCSCOPE_SPLIT):
+        self.root = root
         self.pdf_dir = root / "pdfs"
         with (root / "benchmark.json").open(encoding="utf-8-sig") as stream:
             entries = json.load(stream)
@@ -32,7 +32,7 @@ class DocScope:
             and item["answer"]["is_answerable"] and item["pdf"]["doc_id_str"] not in excluded_docs
         ]
         if not self.entries:
-            raise ValueError(f"No answerable DocScope queries in split {split}")
+            raise ValueError
         self.documents = {}
 
     @contextmanager
@@ -57,10 +57,7 @@ class DocScope:
         texts = {} if include_ocr else None
         documents = {}
         start = 0
-        label = "Reading DocScope PDF text" if include_ocr else "Checking DocScope PDFs"
-        count = len(docs)
-        report_progress(label, 0, count, every=10)
-        for completed, (doc_id, items) in enumerate(docs.items(), 1):
+        for doc_id, items in docs.items():
             with self.open_pdf(doc_id) as document:
                 end = start + len(document)
                 dimensions = {}
@@ -68,7 +65,7 @@ class DocScope:
                     evidence = item["evidences"]
                     pages = {region["page"] for region in evidence}
                     if not pages or any(type(page) is not int or not 1 <= page <= len(document) for page in pages):
-                        raise ValueError(f"Invalid DocScope evidence pages for {item['id']}")
+                        raise ValueError
                     query = {
                         "qid": qid, "source_qid": item["id"], "query": item["question"],
                         "doc_id": doc_id, "split": item["split"], "group": item["extract_class"],
@@ -86,9 +83,19 @@ class DocScope:
                     texts.update(pdf_text(document, start))
                 documents[doc_id] = (start, end)
                 start = end
-            report_progress(label, completed, count, every=10)
         self.documents = documents
         return queries, texts
+
+    def full_page_ids(self, ids):
+        """Translate split-local page IDs to the page IDs used by the all split."""
+        full = DocScope(self.root)
+        full.load()
+        wanted = set(ids)
+        return {
+            uid: full.documents[doc_id][0] + uid - start
+            for doc_id, (start, end) in self.documents.items()
+            for uid in wanted.intersection(range(start, end))
+        }
 
     def include_remaining_documents(self):
         """Append PDFs without selected queries while preserving existing page IDs."""

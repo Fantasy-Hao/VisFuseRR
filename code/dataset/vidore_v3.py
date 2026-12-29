@@ -31,7 +31,7 @@ def corpus_language(corpus, doc_ids):
             languages[row["doc_id"]].add((row["doc_language"] or "").strip().casefold())
     original_languages = set().union(*languages.values())
     if languages.keys() != doc_ids or len(original_languages) != 1 or "" in original_languages:
-        raise ValueError(f"Expected one original document language for all pages in {corpus}")
+        raise ValueError
     return original_languages.pop()
 
 
@@ -41,7 +41,7 @@ def load_qrels(corpus, page_index, boxes=None):
     for row in rows(shards(corpus, "qrels"), columns):
         grade, corpus_id = row["score"], row["corpus_id"]
         if grade not in (0, 1, 2) or corpus_id not in page_index:
-            raise ValueError(f"Invalid page qrel in {corpus}: {row}")
+            raise ValueError
         if grade:
             uid = page_index[corpus_id]
             relevant = qrels[row["query_id"]]
@@ -81,7 +81,7 @@ class ViDoReV3:
             page_rows = list(rows(paths, ["corpus_id", "doc_id", "page_number_in_doc"]))
             page_ids = [row["corpus_id"] for row in page_rows]
             if not page_ids or len(set(page_ids)) != len(page_ids):
-                raise ValueError(f"Empty corpus or duplicate page IDs in {corpus}")
+                raise ValueError
             language = corpus_language(corpus, {row["doc_id"] for row in page_rows})
             index = {uid: offset + i for i, uid in enumerate(page_ids)}
             end = offset + len(page_ids)
@@ -103,11 +103,11 @@ class ViDoReV3:
             for row in rows(shards(corpus, "queries"), columns):
                 source_id = row["query_id"]
                 if source_id in seen:
-                    raise ValueError(f"Duplicate query ID {source_id} in {corpus}")
+                    raise ValueError
                 seen.add(source_id)
                 rel = qrels.get(source_id)
                 if not rel:
-                    raise ValueError(f"No positive page judgments for query {source_id} in {corpus}")
+                    raise ValueError
                 if (row["language"] or "").strip().casefold() != language:
                     continue
                 queries.append({
@@ -128,9 +128,9 @@ class ViDoReV3:
                 if len(queries) == limit:
                     return queries, texts
             if set(qrels) - seen:
-                raise ValueError(f"Unexpected query IDs in qrels for {corpus}")
+                raise ValueError
             if len(queries) == first_query:
-                raise ValueError(f"No {language} queries in {corpus}")
+                raise ValueError
             offset = end
         return queries, texts
 
@@ -148,11 +148,11 @@ class ViDoReV3:
                     continue
                 image = row["image"]
                 if row["corpus_id"] != source_ids[uid - span.start] or not image or not image.get("bytes"):
-                    raise ValueError(f"Missing or misaligned ViDoRe V3 page image {uid}")
+                    raise ValueError
                 yield uid, image["bytes"]
                 pending.remove(uid)
                 selected.remove(uid)
                 if not selected:
                     break
         if pending:
-            raise ValueError(f"Unknown ViDoRe V3 page ID {min(pending)}")
+            raise ValueError

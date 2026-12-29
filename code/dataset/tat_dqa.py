@@ -27,7 +27,7 @@ class TATDQA:
             files = by_document[uid]
             pages = sorted(files)
             if not pages or pages != list(range(1, len(pages) + 1)):
-                raise ValueError(f"Missing or nonconsecutive TAT-DQA page images for {uid}")
+                raise ValueError
             self.pages.extend(files[page] for page in pages)
             document_counts[uid] = len(pages)
         span = [0, len(self.pages) - 1]
@@ -40,7 +40,7 @@ class TATDQA:
             with (self.directory / f"{doc['uid']}.json").open(encoding="utf-8-sig") as stream:
                 layouts = json.load(stream)["pages"]
             if len(layouts) != document_counts[doc["uid"]]:
-                raise ValueError(f"Unexpected TAT-DQA page count for {doc['uid']}")
+                raise ValueError
             blocks = {}
             for uid, page in enumerate(layouts, start):
                 x1, y1, x2, y2 = page["bbox"]

@@ -41,7 +41,7 @@ jobs=(
   'longdocurl jina-embeddings-v4 16 32'
 )
 
-failed=()
+status=0
 for job in "${jobs[@]}"; do
   read -r dataset model text_batch image_batch <<< "$job"
   selection="$dataset"
@@ -71,26 +71,14 @@ for job in "${jobs[@]}"; do
     continue
   fi
   if ! "$force" && [[ -s "$archive" && -f "$marker" && ! "$archive" -nt "$marker" ]]; then
-    printf '[skip] %s / %s already completed\n' "$selection" "$model"
     continue
   fi
 
   rm -f -- "$marker"
-  printf '[start] %s / %s text_bs=%s image_bs=%s\n' "$selection" "$model" "$text_batch" "$image_batch"
-  if "${command[@]}" 2>&1 | tee "$log" && [[ -s "$archive" ]] && touch "$marker"; then
-    printf '[done] %s\n' "$archive"
-  else
+  if ! { "${command[@]}" 2>&1 | tee "$log" && [[ -s "$archive" ]] && touch "$marker"; }; then
     printf '[failed] %s / %s. See %s\n' "$selection" "$model" "$log" >&2
-    failed+=("$selection / $model")
+    status=1
   fi
 done
 
-if "$dry_run"; then
-  exit 0
-fi
-if (( ${#failed[@]} > 0 )); then
-  printf 'Failed encoding jobs:\n' >&2
-  printf '  %s\n' "${failed[@]}" >&2
-  exit 1
-fi
-printf 'All six full encoding jobs completed. Logs are in %s.\n' "$log_dir"
+exit "$status"

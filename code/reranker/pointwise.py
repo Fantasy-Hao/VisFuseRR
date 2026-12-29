@@ -36,7 +36,7 @@ class Qwen3VLReranker:
             dtype=dtype, attn_implementation="sdpa", output_loading_info=True,
         )
         if info["missing_keys"]:
-            raise ValueError(f"Incomplete reranker checkpoint: {info['missing_keys'][:5]}")
+            raise ValueError
 
         vocab = self.processor.tokenizer.get_vocab()
         weights = model.lm_head.weight.detach()
@@ -63,7 +63,7 @@ class Qwen3VLReranker:
             padding=True, padding_side="left", return_tensors="pt",
         )
         if inputs.input_ids.shape[1] > MAX_LENGTH:
-            raise ValueError(f"Reranker input exceeds {MAX_LENGTH} tokens")
+            raise ValueError
         inputs = inputs.to(self.device)
         with self.torch.inference_mode():
             hidden = self.model(**inputs, use_cache=False).last_hidden_state[:, -1]
@@ -108,7 +108,7 @@ def score_pages(model, batch_size, query, page_ids, images, texts):
             batch = [stack.enter_context(open_rgb(image)) for image in images[start:start + batch_size]]
             batch_scores = model.score_batch(query, batch)
         if len(batch_scores) != len(batch) or not all(map(math.isfinite, batch_scores)):
-            raise ValueError("Pointwise model returned invalid batch scores")
+            raise ValueError
         scores.extend(batch_scores)
     return {
         "scores": [{"page_uid": uid, "score": score} for uid, score in zip(page_ids, scores, strict=True)],

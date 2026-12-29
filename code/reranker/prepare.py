@@ -28,7 +28,7 @@ from .teacher import verified_reasons
 
 TRAIN_DATASETS = ("docscope", "tat_dqa", "vidore_v3")
 MIXED_DATASETS = ("vidore_v3", "docscope", "tat_dqa")
-MIXED_TARGET = 5000
+MIXED_TARGET = 4000
 TAT_BATCH_SIZE = 128
 DEFAULT_WORKERS = 64
 TRAINING_OUTPUT = "/root/autodl-fs/VisFuseRR/output"
@@ -52,7 +52,7 @@ def recover_jsonl_tail(path):
                 json.loads(line.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError) as error:
                 if line.endswith(b"\n"):
-                    raise ValueError(f"Invalid JSON at {path}:{position}") from error
+                    raise ValueError from error
                 stream.truncate(position)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -90,11 +90,11 @@ def load_completed(info_path, mode):
             identity = sample_identity(report)
             line = report.get("output_lines", {}).get(mode)
             if identity is None or type(line) is not int or line < 1 or line in lines:
-                raise ValueError(f"Invalid {mode} training row mapping in {info_path}")
+                raise ValueError
             completed.add(identity)
             lines.add(line)
     if len(lines) != max(lines, default=0):
-        raise ValueError(f"Missing {mode} training row mapping in {info_path}")
+        raise ValueError
     return completed, len(lines)
 
 
@@ -112,17 +112,14 @@ def open_outputs(stack, args, directory, modes):
         completed[mode], counts[mode] = load_completed(info, mode)
         actual = jsonl_count(path)
         if actual and not info.exists():
-            raise ValueError(f"Missing training row index {info} for {path}")
+            raise ValueError
         if actual < counts[mode]:
-            raise ValueError(
-                f"{path} has {actual} rows and {info} maps {counts[mode]}. "
-                "Restore the matching files before appending."
-            )
+            raise ValueError
         if actual > counts[mode]:
             with path.open("r+b") as stream:
                 for _ in range(counts[mode]):
                     if not stream.readline():
-                        raise ValueError(f"Could not reconcile {path}")
+                        raise ValueError
                 stream.truncate(stream.tell())
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -209,7 +206,7 @@ def cache_images(dataset, rankings, directory, *, write):
             with Image.open(BytesIO(binary)) as image:
                 suffix = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}.get(image.format)
                 if suffix is None:
-                    raise ValueError(f"Unsupported page image format {image.format} for page {uid}")
+                    raise ValueError
                 sizes[uid] = image.size
             if write:
                 path = directory / "images" / (str(uid) + suffix)
@@ -437,7 +434,7 @@ def load_training_data(args):
     if args.dataset_name not in TRAIN_DATASETS or (
         args.dataset_name == "docscope" and args.split not in (None, "dev")
     ):
-        raise ValueError("Training uses DocScope dev, TAT-DQA Train or ViDoRe V3")
+        raise ValueError
     if args.dataset_name == "docscope":
         args.split = "dev"
     dataset = dataset_from_args(args)
@@ -446,7 +443,7 @@ def load_training_data(args):
     queries, texts = dataset.load(load_limit, include_layouts=True, include_ocr=True)
     queries = queries[:args.limit]
     if not queries:
-        raise ValueError("No training queries in this selection")
+        raise ValueError
     training_pages = sorted(texts)
     return dataset, queries, texts, training_pages
 
@@ -457,7 +454,7 @@ def teacher_client(args):
     load_env_file(ROOT / ".env")
     key = os.environ.get("AUTODL_API_KEY", "").strip()
     if not key:
-        raise ValueError("Set AUTODL_API_KEY to enable SFT teacher calls")
+        raise ValueError
     return httpx.Client(base_url=AUTODL_SUMMARY_URL + "/", headers={"Authorization": f"Bearer {key}"},
                         timeout=args.timeout, trust_env=False,
                         limits=httpx.Limits(max_connections=args.workers, max_keepalive_connections=args.workers))
@@ -484,7 +481,7 @@ def prepare(args):
 
 def prepare_combined(args):
     if any(value is not None for value in (args.dataset, args.subset, args.split, args.limit)):
-        raise ValueError("Use --dataset-name to apply --dataset, --subset, --split or --limit to a single dataset")
+        raise ValueError
     root = args.output / "reranker" / "prepared"
     targets = ("rl", "sft") if args.mode in ("preview", "both") else (args.mode,)
     outputs = () if args.mode == "preview" else targets
@@ -519,7 +516,7 @@ def prepare_combined(args):
                 for mode in targets:
                     remaining[mode] -= batch_counts[f"{mode}:{key}"]
         if outputs and any(remaining.values()):
-            raise ValueError(f"Could not reach {MIXED_TARGET} rows. Remaining rows: {remaining}")
+            raise ValueError
     for name, (_, _, counts, _) in by_dataset.items():
         print(f"{root / name}: {counts}", flush=True)
 
@@ -541,7 +538,7 @@ def build_parser():
 
 def prepare_training(args):
     if args.fallback_teacher_model == args.teacher_model:
-        raise ValueError("--fallback-teacher-model must differ from --teacher-model")
+        raise ValueError
     run = prepare_combined if args.dataset_name is None else prepare
     run(args)
 
